@@ -1,0 +1,8 @@
+name = "salle-d-armes"
+compatibility_date = "2025-09-01"
+pages_build_output_dir = "public"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "salle-d-armes"
+database_id = "a60d186c-99c9-4a4a-8ced-7824b16734aa"

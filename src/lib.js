@@ -1,0 +1,98 @@
+// Fonctions pures partagées par l'API (testées dans test/lib.test.js).
+
+export class Invalid extends Error {}
+
+export const ROLES = ['member', 'referent', 'admin'];
+export const canEdit = u => u?.role === 'referent' || u?.role === 'admin';
+
+// ---------- session signée : "<uid>.<expiration ms>.<hmac>" ----------
+const enc = new TextEncoder();
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+async function hmac(secret, data) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
+}
+
+function sameString(a, b) {
+  if (a.length !== b.length) return false;
+  let x = 0;
+  for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return x === 0;
+}
+
+export const SESSION_DAYS = 30;
+
+export async function signSession(secret, uid, now = Date.now()) {
+  if (!secret) throw new Error('SESSION_SECRET manquant');
+  const payload = `${uid}.${now + SESSION_DAYS * 864e5}`;
+  return `${payload}.${await hmac(secret, payload)}`;
+}
+
+export async function verifySession(secret, token, now = Date.now()) {
+  if (!secret || !token) return null;
+  const i = token.lastIndexOf('.');
+  const payload = token.slice(0, i), sig = token.slice(i + 1);
+  const j = payload.lastIndexOf('.');
+  const uid = payload.slice(0, j), exp = Number(payload.slice(j + 1));
+  if (i < 0 || j < 1 || !(exp > now)) return null;
+  return sameString(sig, await hmac(secret, payload)) ? uid : null;
+}
+
+// ---------- validation des saisies ----------
+const str = (v, max) => String(v ?? '').trim().slice(0, max);
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export function cleanTraining(b = {}) {
+  const t = {
+    title: str(b.title, 120),
+    theme: str(b.theme, 80),
+    date: str(b.date, 10),
+    start_time: str(b.start_time, 5),
+    end_time: str(b.end_time, 5),
+    place: str(b.place, 160),
+    level: b.level === '' || b.level == null ? null : Number(b.level),
+    gear: str(b.gear, 1000),
+  };
+  if (!t.title) throw new Invalid('Le titre est obligatoire.');
+  if (!DATE.test(t.date) || isNaN(Date.parse(t.date))) throw new Invalid('Date invalide.');
+  if (!TIME.test(t.start_time) || !TIME.test(t.end_time)) throw new Invalid('Heure invalide.');
+  if (t.end_time <= t.start_time) throw new Invalid('La fin doit être après le début.');
+  if (t.level !== null && !(Number.isInteger(t.level) && t.level >= 1 && t.level <= 5)) throw new Invalid('Niveau entre 1 et 5.');
+  return t;
+}
+
+export function cleanProgram(items) {
+  if (!Array.isArray(items)) return [];
+  return items.slice(0, 50)
+    .map(i => ({ minutes: Math.min(600, Math.max(0, Math.round(Number(i?.minutes) || 0))), label: str(i?.label, 200), note: str(i?.note, 500) }))
+    .filter(i => i.label);
+}
+
+// Texte lisible d'un programme, pour le journal.
+export const programText = items => items.map(i => `${i.minutes} min ${i.label}${i.note ? ` (${i.note})` : ''}`).join(' · ');
+
+// Champs modifiés entre deux versions : [[champ, avant, après], ...]
+export function diff(before, after, fields) {
+  return fields
+    .filter(f => String(before?.[f] ?? '') !== String(after?.[f] ?? ''))
+    .map(f => [f, before?.[f] ?? null, after?.[f] ?? null]);
+}
+
+// ---------- séries ----------
+export const MAX_SERIES = 60;
+
+// Dates d'une série entre from et to inclus. weekday : 0 = lundi … 6 = dimanche.
+export function seriesDates(from, to, weekday) {
+  if (!DATE.test(from) || !DATE.test(to)) throw new Invalid('Dates de série invalides.');
+  if (!(Number.isInteger(weekday) && weekday >= 0 && weekday <= 6)) throw new Invalid('Jour de la semaine invalide.');
+  if (to < from) throw new Invalid('La date de fin doit être après la date de début.');
+  const d = new Date(from + 'T00:00:00Z'), end = new Date(to + 'T00:00:00Z'), out = [];
+  while (d <= end) {
+    if ((d.getUTCDay() + 6) % 7 === weekday) out.push(d.toISOString().slice(0, 10));
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  if (out.length > MAX_SERIES) throw new Invalid(`Une série est limitée à ${MAX_SERIES} séances.`);
+  return out;
+}

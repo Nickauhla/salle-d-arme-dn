@@ -1,0 +1,14 @@
+{
+  "name": "salle-d-armes",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler pages dev",
+    "db:init": "wrangler d1 migrations apply salle-d-armes --local",
+    "db:init:prod": "wrangler d1 migrations apply salle-d-armes --remote",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  }
+}

@@ -1,0 +1,69 @@
+# La Salle d'Armes
+
+Site des entraînements d'escrime GN : planning, séries, fiches d'entraînement, rôles, historique.
+Cloudflare Pages + Functions + D1, HTML/CSS/JS sans framework. Spécifications : https://claude.ai/artifact/EnEE2Qr8ih6owgfA3u3a22
+
+| Dossier | Contenu |
+| --- | --- |
+| `public/` | Front (`index.html`, `style.css`, `app.js`) |
+| `functions/api/[[path]].js` | API `/api/*` |
+| `src/lib.js` | Fonctions pures (session, validation, séries) |
+| `migrations/` | Schéma D1 |
+| `test/` | `npm test` |
+
+## Développement local
+
+```powershell
+npm install
+npm run db:init
+npm run dev
+```
+
+Le fichier `.dev.vars` (non versionné) contient `SESSION_SECRET` et `DEV_LOGIN=1`.
+Avec `DEV_LOGIN=1`, on se connecte sans Discord, sur localhost uniquement :
+`http://localhost:8788/api/auth/dev?as=Nicolas&role=admin` (rôles : `member`, `referent`, `admin`).
+
+## Mise en ligne (une seule fois)
+
+### 1. Application Discord
+
+1. Ouvrir https://discord.com/developers/applications → **New Application** → nom « La Salle d'Armes ».
+2. Onglet **OAuth2** : noter le **Client ID**. Cliquer **Reset Secret** et garder le **Client Secret** de côté (ne jamais le coller dans un chat).
+3. Toujours dans **OAuth2 → Redirects**, ajouter `https://salle-d-armes.pages.dev/api/auth/callback` (adapter si le nom du projet Pages diffère).
+4. Dans Discord : **Paramètres → Avancés → Mode développeur** activé. Clic droit sur le serveur de l'association → **Copier l'identifiant du serveur** (= `DISCORD_GUILD_ID`). Clic droit sur ton propre nom → **Copier l'identifiant** (= `ADMIN_IDS`).
+
+### 2. Cloudflare
+
+```powershell
+npx wrangler login
+npx wrangler d1 create salle-d-armes
+```
+Copier le `database_id` affiché dans `wrangler.toml`, puis :
+
+```powershell
+npm run db:init:prod
+npx wrangler pages project create salle-d-armes --production-branch main
+```
+
+Secrets : chaque commande demande la valeur dans le terminal.
+
+```powershell
+npx wrangler pages secret put DISCORD_CLIENT_ID --project-name salle-d-armes
+npx wrangler pages secret put DISCORD_CLIENT_SECRET --project-name salle-d-armes
+npx wrangler pages secret put DISCORD_GUILD_ID --project-name salle-d-armes
+npx wrangler pages secret put ADMIN_IDS --project-name salle-d-armes
+npx wrangler pages secret put SESSION_SECRET --project-name salle-d-armes
+```
+Pour `SESSION_SECRET`, une longue valeur aléatoire, par exemple générée avec :
+```powershell
+-join ((1..48) | ForEach-Object { '{0:x}' -f (Get-Random -Maximum 16) })
+```
+Ne jamais définir `DEV_LOGIN` sur Cloudflare.
+
+### 3. Déployer
+
+```powershell
+npx wrangler pages deploy
+```
+
+Le premier compte listé dans `ADMIN_IDS` devient administrateur à sa première connexion ; il nomme ensuite les référents depuis la page **Membres**.

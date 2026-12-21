@@ -1,0 +1,6 @@
+node_modules/
+.wrangler/
+.dev.vars
+.claude/
+# Prototype jetable des directions visuelles (conservé dans l'artefact)
+prototype-directions-visuelles.html
