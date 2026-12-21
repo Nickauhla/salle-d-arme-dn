@@ -5,6 +5,7 @@ import { cleanLarp, cleanCarpool, cleanGear, cleanTraining, Invalid } from '../s
 test('GN : dates, lien, fin par défaut', () => {
   const l = cleanLarp({ name: ' Valmor ', start_date: '2027-05-14', end_date: '2027-05-16', url: 'https://valmor.fr' });
   assert.equal(l.name, 'Valmor');
+  assert.equal(cleanLarp({ name: 'x', start_date: '2027-05-14', tags: ' Médiéval, ,Fantasy,Médiéval' }).tags, 'Médiéval, Fantasy');
   assert.equal(cleanLarp({ name: 'x', start_date: '2027-05-14' }).end_date, '2027-05-14');
   for (const bad of [{ name: '' }, { start_date: '14/05/2027' }, { end_date: '2027-05-13' }, { url: 'javascript:alert(1)' }, { url: 'valmor.fr' }])
     assert.throws(() => cleanLarp({ name: 'x', start_date: '2027-05-14', end_date: '2027-05-16', ...bad }), Invalid);

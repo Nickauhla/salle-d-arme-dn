@@ -99,19 +99,75 @@ const mapLink = p => p ? `<a class="map" href="https://www.openstreetmap.org/sea
 // Lieu enregistré dont le nom correspond au texte saisi sur l'évènement.
 const placeOf = name => name && places?.find(p => p.name === name);
 const loadPlaces = async () => (places = await api('/places'));
-const placesList = () => `<datalist id="places-list">${(places || []).map(p => `<option value="${esc(p.name)}">`).join('')}</datalist>`;
-// Aperçu OpenStreetMap interactif (déplacement, zoom) centré sur le lieu.
-function placeCard(name) {
+const osmFrame = (lat, lon, title) => {
+  const dx = 0.008, dy = 0.004;
+  return `<iframe class="osm" title="Plan : ${esc(title)}" loading="lazy"
+    src="https://www.openstreetmap.org/export/embed.html?bbox=${[lon - dx, lat - dy, lon + dx, lat + dy].join(',')}&layer=mapnik&marker=${lat},${lon}"></iframe>`;
+};
+// Fiche : lieu enregistré (adresse, infos), sinon coordonnées de la suggestion choisie, sinon texte seul.
+function placeCard(ev) {
+  const name = ev.place;
   if (!name) return '';
-  const p = placeOf(name);
-  if (!p) return `<h3>Lieu</h3><p>${esc(name)} ${mapLink(name).replace('class="map"', 'class="ext"')}</p>`;
-  const dx = 0.008, dy = 0.004, bbox = [p.lon - dx, p.lat - dy, p.lon + dx, p.lat + dy].join(',');
-  const go = p.lat != null ? `https://www.openstreetmap.org/directions?route=%3B${p.lat}%2C${p.lon}` : `https://www.openstreetmap.org/search?query=${encodeURIComponent(p.address || p.name)}`;
+  const p = placeOf(name) || { name, lat: ev.lat, lon: ev.lon };
+  if (p.lat == null) return `<h3>Lieu</h3><p>${esc(name)} ${mapLink(name).replace('class="map"', 'class="ext"')}</p>`;
   return `<h3>Lieu</h3><div class="place"><b>${esc(p.name)}</b>${p.address ? `<span>${esc(p.address)}</span>` : ''}
-      ${p.info ? `<p class="pre">${esc(p.info)}</p>` : ''}<a class="ext" href="${go}" target="_blank" rel="noopener">Itinéraire ↗</a></div>
-    ${p.lat != null ? `<iframe class="osm" title="Plan : ${esc(p.name)}" loading="lazy"
-      src="https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${p.lat},${p.lon}"></iframe>` : ''}`;
+      ${p.info ? `<p class="pre">${esc(p.info)}</p>` : ''}
+      <a class="ext" href="https://www.openstreetmap.org/directions?route=%3B${p.lat}%2C${p.lon}" target="_blank" rel="noopener">Itinéraire ↗</a></div>
+    ${osmFrame(p.lat, p.lon, p.name)}`;
 }
+
+// ---------- champ Lieu : lieux enregistrés + suggestions d'adresses (Photon, OpenStreetMap) ----------
+const placeField = ev => `<div class="placepick">
+    <label>Lieu<input name="place" maxlength="160" value="${esc(ev?.place)}" role="combobox" aria-autocomplete="list" aria-expanded="false"
+      aria-controls="place-sugg" autocomplete="off" placeholder="Lieu enregistré, adresse ou nom d’un lieu"></label>
+    <input type="hidden" name="lat" value="${ev?.lat ?? ''}"><input type="hidden" name="lon" value="${ev?.lon ?? ''}">
+    <ul class="sugg" id="place-sugg" role="listbox" aria-label="Suggestions de lieux" hidden></ul>
+    <div class="pprev"></div></div>`;
+
+function drawPlacePreview(box) {
+  const f = box.querySelector('[name=place]'), v = f.value.trim(), p = placeOf(v);
+  const lat = p?.lat ?? (box.querySelector('[name=lat]').value || null), lon = p?.lon ?? (box.querySelector('[name=lon]').value || null);
+  box.querySelector('.pprev').innerHTML = lat != null ? osmFrame(Number(lat), Number(lon), v)
+    : v ? '<p class="muted">Choisis une suggestion pour placer le lieu sur le plan.</p>' : '';
+}
+
+const photonLabel = ({ name, housenumber, street, postcode, city, countrycode, country }) => [...new Set([name,
+  [housenumber, street].filter(Boolean).join(' '), [postcode, city].filter(Boolean).join(' '), countrycode !== 'FR' && country].filter(Boolean))].join(', ');
+
+let suggSeq = 0, suggTimer;
+async function suggestPlaces(box) {
+  const q = box.querySelector('[name=place]').value.trim(), seq = ++suggSeq, low = q.toLowerCase();
+  const own = (places || []).filter(p => `${p.name} ${p.address}`.toLowerCase().includes(low))
+    .map(p => ({ label: p.name, sub: p.address || 'Lieu enregistré', lat: p.lat, lon: p.lon, own: true }));
+  let found = [];
+  if (q.length >= 3) try {
+    const near = places?.find(p => p.lat != null);
+    const r = await fetch(`https://photon.komoot.io/api/?limit=6&lang=fr&q=${encodeURIComponent(q)}${near ? `&lat=${near.lat}&lon=${near.lon}` : ''}`);
+    found = (await r.json()).features.map(f => ({ label: photonLabel(f.properties).slice(0, 160), lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0] }));
+  } catch { /* hors ligne ou service indisponible : on garde les lieux enregistrés */ }
+  if (seq !== suggSeq) return;
+  const list = box.querySelector('.sugg'), all = [...own, ...found.filter(f => !own.some(o => o.label === f.label))];
+  list._items = all;
+  list.innerHTML = all.map((o, i) => `<li role="option" id="ps-${i}" data-i="${i}"${o.own ? ' class="own"' : ''}>${esc(o.label)}${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</li>`).join('');
+  list.hidden = !all.length || !q;
+  box.querySelector('[name=place]').setAttribute('aria-expanded', String(!list.hidden));
+}
+
+function pickPlace(box, i) {
+  const list = box.querySelector('.sugg'), o = list._items?.[i];
+  if (o) {
+    box.querySelector('[name=place]').value = o.label;
+    box.querySelector('[name=lat]').value = o.lat ?? '';
+    box.querySelector('[name=lon]').value = o.lon ?? '';
+  }
+  closeSugg(box);
+  drawPlacePreview(box);
+}
+function closeSugg(box) {
+  const list = box.querySelector('.sugg'), f = box.querySelector('[name=place]');
+  list.hidden = true; f.setAttribute('aria-expanded', 'false'); f.removeAttribute('aria-activedescendant');
+}
+
 const same = (list, f) => list.every(t => f(t) === f(list[0]));
 
 // Une case de jour : un bandeau commun, une ligne par séance.
@@ -205,7 +261,7 @@ async function showTraining(id) {
       ${t.larp_id ? `<span>Préparation de <a href="#gn-${t.larp_id}">${esc(t.larp_name)}</a></span>` : ''}</div>
     ${canEdit() ? `<div class="acts"><button class="btn" id="edit">Modifier</button>
       <button class="btn warn" id="toggle-cancel">${t.cancelled ? 'Rétablir la séance' : 'Annuler la séance'}</button></div>` : ''}
-    ${placeCard(t.place)}
+    ${placeCard(t)}
     <h3>Référents</h3>
     <div class="people">${t.leads.length ? t.leads.map(l => `<span>${avatar(l)}${esc(l.name)}</span>`).join('') : '<span class="muted">À définir</span>'}</div>
     <h3>Inscrits · ${t.registrants.length}</h3>
@@ -244,7 +300,7 @@ async function editForm(t, series = false) {
         <label>Niveau conseillé<select name="level"><option value="">Tous niveaux</option>
           ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${t?.level === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       </div>
-      <label>Lieu<input name="place" maxlength="160" value="${esc(t?.place)}" list="places-list" autocomplete="off"></label>${placesList()}
+      ${placeField(t)}
       <label>Préparation d’un GN<select name="larp_id"><option value="">Aucun</option>
         ${larpOptions.map(l => `<option value="${l.id}" ${l.id === t?.larp_id ? 'selected' : ''}>${esc(l.name)} (${dateRange(l.start_date, l.end_date)})</option>`).join('')}</select></label>
       <fieldset><legend>Référents</legend><div class="checks">${leads.map(u =>
@@ -258,6 +314,7 @@ async function editForm(t, series = false) {
     </form>`);
   prog = (t?.program || []).map(p => ({ ...p }));
   drawProg();
+  drawPlacePreview($('.placepick'));
   $('#tf').onsubmit = e => { e.preventDefault(); save(e.target, t, series); };
 }
 
@@ -373,6 +430,7 @@ async function renderExercise(id) {
 function exerciseForm(e) {
   blocks = (e?.blocks || []).map(b => ({ ...b, content: b.type === 'video' ? `https://www.youtube.com/watch?v=${b.content}` : b.content }));
   const known = weaponsOf(exercises || []);
+  api('/tags').then(t => tagPool = t, () => {});
   main.dataset.view = 'exercice-form';
   main.innerHTML = `<div class="wrap narrow">
     <button type="button" class="back" data-go="${e ? 'exercice-' + e.id : 'exercices'}">← Retour sans enregistrer</button>
@@ -388,7 +446,7 @@ function exerciseForm(e) {
         <label>Durée (min)<input type="number" name="minutes" min="0" max="600" value="${esc(e?.minutes)}"></label>
         <label>Participants<input name="participants" maxlength="40" value="${esc(e?.participants)}" placeholder="2, 6 à 10…"></label>
       </div>
-      <label>Mots-clés (séparés par des virgules)<input name="tags" maxlength="200" value="${esc(e?.tags)}"></label>
+      ${tagsField('Mots-clés', e?.tags)}
       <fieldset><legend>Contenu</legend><div id="bl"></div>
         <div class="row"><button type="button" class="btn alt small" data-add="text">+ Texte</button>
           <button type="button" class="btn alt small" data-add="image">+ Image</button>
@@ -450,20 +508,33 @@ async function saveExercise(form, e) {
 // ---------- GN ----------
 const PART = { interested: 'Intéressé', registered: 'Inscrit auprès de l’orga', confirmed: 'Confirmé' };
 
+let larpTag = '';
 async function renderLarps() {
   larps = await api('/larps');
-  const today = iso(new Date()), next = larps.filter(l => l.end_date >= today), past = larps.filter(l => l.end_date < today).reverse();
+  const tags = [...new Set(larps.flatMap(l => l.tags ? l.tags.split(', ') : []))].sort((a, b) => a.localeCompare(b, 'fr'));
+  if (!tags.includes(larpTag)) larpTag = '';
+  main.dataset.view = 'gn';
+  main.innerHTML = `<div class="wrap">
+    <div class="wk"><h2>GN</h2>${canEdit() ? '<button class="btn small" id="new-gn">+ Nouveau GN</button>' : ''}</div>
+    ${tags.length ? `<div class="tools"><label>Mot-clé<select id="gntag"><option value="">Tous</option>
+      ${tags.map(t => `<option ${t === larpTag ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label></div>` : ''}
+    <div id="gnlist"></div></div>`;
+  drawLarps();
+}
+
+function drawLarps() {
+  const shown = larps.filter(l => !larpTag || l.tags.split(', ').includes(larpTag));
+  const today = iso(new Date()), next = shown.filter(l => l.end_date >= today), past = shown.filter(l => l.end_date < today).reverse();
   const card = l => `<a class="excard" href="#gn-${l.id}">
       ${l.my_status ? `<span class="par">${PART[l.my_status]}</span>` : ''}
       <div class="tm">${dateRange(l.start_date, l.end_date)}</div><h3>${esc(l.name)}</h3>
       ${l.place ? `<div class="th">${esc(l.place)}</div>` : ''}
+      ${l.tags ? `<div class="kinds">${l.tags.split(', ').map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
       <div class="meta">${l.participants} participant${l.participants > 1 ? 's' : ''} · ${l.confirmed} confirmé${l.confirmed > 1 ? 's' : ''}
         ${l.trainings ? ` · ${l.trainings} entraînement${l.trainings > 1 ? 's' : ''} de préparation` : ''}</div></a>`;
-  main.dataset.view = 'gn';
-  main.innerHTML = `<div class="wrap">
-    <div class="wk"><h2>GN</h2>${canEdit() ? '<button class="btn small" id="new-gn">+ Nouveau GN</button>' : ''}</div>
-    ${next.length ? `<div class="exgrid">${next.map(card).join('')}</div>` : '<p class="empty">Aucun GN à venir pour l’instant.</p>'}
-    ${past.length ? `<h3 class="sub">GN passés</h3><div class="exgrid">${past.map(card).join('')}</div>` : ''}</div>`;
+  $('#gnlist').innerHTML = `${next.length ? `<div class="exgrid">${next.map(card).join('')}</div>`
+      : `<p class="empty">${larpTag ? 'Aucun GN à venir avec ce mot-clé.' : 'Aucun GN à venir pour l’instant.'}</p>`}
+    ${past.length ? `<h3 class="sub">GN passés</h3><div class="exgrid">${past.map(card).join('')}</div>` : ''}`;
 }
 
 async function renderLarp(id) {
@@ -481,13 +552,14 @@ async function renderLarp(id) {
     <div class="kicker">${dateRange(l.start_date, l.end_date)}</div>
     <h2 class="extitle">${esc(l.name)}</h2>
     <div class="facts">${l.place ? `<span>${placeShort(l.place)}</span>` : ''}
-      ${l.url ? `<span><a href="${esc(l.url)}" target="_blank" rel="noopener">Site de l’organisation</a></span>` : ''}</div>
+      ${l.url ? `<span><a href="${esc(l.url)}" target="_blank" rel="noopener">Site de l’organisation</a></span>` : ''}
+      ${l.tags ? `<span>Mots-clés : ${esc(l.tags)}</span>` : ''}</div>
     ${canEdit() ? '<div class="acts"><button class="btn" id="gn-edit">Modifier</button><button class="btn alt" id="gn-train">+ Entraînement de préparation</button></div>' : ''}
     <h3>Ma participation</h3>
     <div class="seg" role="group" aria-label="Ma participation">${[['', 'Pas concerné'], ...Object.entries(PART)].map(([k, v]) =>
       `<button class="${(l.my_status || '') === k ? 'on' : ''}" data-part="${k}" aria-pressed="${(l.my_status || '') === k}">${v}</button>`).join('')}</div>
     ${l.description ? `<div class="md exbody">${md(l.description)}</div>` : ''}
-    ${placeCard(l.place)}
+    ${placeCard(l)}
     <h3>Participants · ${l.participants.length}</h3>
     ${l.participants.length ? Object.entries(PART).reverse().map(([k, v]) => group(k).length
       ? `<p class="grp">${v} · ${group(k).length}</p><div class="people">${people(group(k))}</div>` : '').join('') : '<p class="muted">Personne pour l’instant.</p>'}
@@ -524,6 +596,7 @@ async function renderLarp(id) {
 }
 
 async function larpForm(l) {
+  api('/tags').then(t => tagPool = t, () => {});
   await loadPlaces();
   main.dataset.view = 'gn-form';
   main.innerHTML = `<div class="wrap narrow">
@@ -533,12 +606,14 @@ async function larpForm(l) {
       <label>Nom<input name="name" required maxlength="120" value="${esc(l?.name)}"></label>
       <div class="grid2"><label>Début<input type="date" name="start_date" required value="${esc(l?.start_date)}"></label>
         <label>Fin<input type="date" name="end_date" required value="${esc(l?.end_date)}"></label></div>
-      <label>Lieu<input name="place" maxlength="160" value="${esc(l?.place)}" list="places-list" autocomplete="off"></label>${placesList()}
+      ${placeField(l)}
+      ${tagsField('Mots-clés', l?.tags)}
       <label>Site de l’organisation<input type="url" name="url" maxlength="300" value="${esc(l?.url)}" placeholder="https://…"></label>
       <label>Description (titres #, listes -, **gras**)<textarea name="description" rows="8" maxlength="5000">${esc(l?.description)}</textarea></label>
       <p class="err" id="lerr" role="alert"></p>
       <div class="acts"><button class="btn">${l ? 'Enregistrer' : 'Créer le GN'}</button></div>
     </form></div>`;
+  drawPlacePreview($('.placepick'));
   $('#lf2').onsubmit = async e => {
     e.preventDefault();
     try {
@@ -748,7 +823,26 @@ document.addEventListener('submit', async e => {
   } catch (err) { toast(err.message); }
 });
 
+// Mots-clés « a, b, c » : chaque suggestion complète le mot en cours, sans reprendre ceux déjà saisis.
+let tagPool = [];
+const tagsField = (label, value) => `<label>${label}<input name="tags" maxlength="200" value="${esc(value)}" list="tags-list" autocomplete="off" data-tags
+  placeholder="Séparés par des virgules"></label><datalist id="tags-list"></datalist>`;
+function fillTags(input) {
+  const parts = input.value.split(','), head = parts.slice(0, -1).map(s => s.trim()).filter(Boolean);
+  const used = new Set(head.map(s => s.toLowerCase())), prefix = head.length ? head.join(', ') + ', ' : '';
+  $('#tags-list').innerHTML = tagPool.filter(t => !used.has(t.toLowerCase())).map(t => `<option value="${esc(prefix + t)}">`).join('');
+}
+document.addEventListener('focusin', e => { if (e.target.dataset.tags !== undefined) fillTags(e.target); });
+
 document.addEventListener('input', e => {
+  if (e.target.dataset.tags !== undefined) fillTags(e.target);
+  const pick =e.target.name === 'place' && e.target.closest('.placepick');
+  if (pick) {
+    // Texte modifié à la main : les coordonnées de la suggestion précédente ne valent plus.
+    pick.querySelector('[name=lat]').value = pick.querySelector('[name=lon]').value = '';
+    drawPlacePreview(pick);
+    clearTimeout(suggTimer); suggTimer = setTimeout(() => suggestPlaces(pick), 250);
+  }
   const k = e.target.dataset.k, item = e.target.closest('.pitem');
   if (k && item) {
     const p = prog[Number(item.dataset.i)];
@@ -760,6 +854,7 @@ document.addEventListener('input', e => {
   }
   const bi = e.target.closest('.bitem');
   if (bi && e.target.dataset.bk) blocks[Number(bi.dataset.i)].content = e.target.value;
+  if (e.target.id === 'gntag') { larpTag = e.target.value; drawLarps(); }
   if (['exq', 'exw', 'exl'].includes(e.target.id)) { exFilter[e.target.id.slice(2)] = e.target.value; drawExercises(); }
 });
 
@@ -786,7 +881,28 @@ document.addEventListener('change', async e => {
   }
 });
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.classList.contains('open')) closeSheet(); });
+document.addEventListener('keydown', e => {
+  const pick = e.target.name === 'place' && e.target.closest('.placepick'), list = pick?.querySelector('.sugg');
+  if (list && !list.hidden) {
+    const opts = [...list.children], cur = opts.findIndex(o => o.getAttribute('aria-selected') === 'true');
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = (cur + (e.key === 'ArrowDown' ? 1 : -1) + opts.length + (cur < 0 && e.key === 'ArrowUp' ? 1 : 0)) % opts.length;
+      opts.forEach((o, i) => o.setAttribute('aria-selected', String(i === n)));
+      e.target.setAttribute('aria-activedescendant', opts[n].id); opts[n].scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (e.key === 'Enter' && cur >= 0) { e.preventDefault(); return pickPlace(pick, cur); }
+    if (e.key === 'Escape') { e.stopPropagation(); return closeSugg(pick); }
+  }
+  if (e.key === 'Escape' && document.body.classList.contains('open')) closeSheet();
+});
+// mousedown plutôt que click : choisir avant que le champ perde le focus.
+document.addEventListener('mousedown', e => {
+  const li = e.target.closest('.sugg li');
+  if (li) { e.preventDefault(); pickPlace(li.closest('.placepick'), Number(li.dataset.i)); }
+});
+document.addEventListener('focusout', e => { if (e.target.name === 'place' && e.target.closest('.placepick')) closeSugg(e.target.closest('.placepick')); });
 addEventListener('hashchange', route);
 
 (async () => {

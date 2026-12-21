@@ -55,6 +55,7 @@ export function cleanTraining(b = {}) {
     level: b.level === '' || b.level == null ? null : Number(b.level),
     gear: str(b.gear, 1000),
     larp_id: posInt(b.larp_id),
+    ...coords(b),
   };
   if (!t.title) throw new Invalid('Le titre est obligatoire.');
   if (!DATE.test(t.date) || isNaN(Date.parse(t.date))) throw new Invalid('Date invalide.');
@@ -64,6 +65,11 @@ export function cleanTraining(b = {}) {
   return t;
 }
 
+// Coordonnées d'un lieu : les deux valides, sinon aucune.
+export function coords(b = {}) {
+  const lat = b.lat === '' || b.lat == null ? NaN : Number(b.lat), lon = b.lon === '' || b.lon == null ? NaN : Number(b.lon);
+  return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : { lat: null, lon: null };
+}
 const posInt = v => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
 
 export function cleanProgram(items) {
@@ -157,6 +163,8 @@ export function cleanLarp(b = {}) {
     place: str(b.place, 160),
     url: str(b.url, 300),
     description: str(b.description, 5000),
+    tags: list(b.tags, 200),
+    ...coords(b),
   };
   if (!l.name) throw new Invalid('Le nom du GN est obligatoire.');
   if (!DATE.test(l.start_date) || !DATE.test(l.end_date) || isNaN(Date.parse(l.start_date)) || isNaN(Date.parse(l.end_date))) throw new Invalid('Dates invalides.');

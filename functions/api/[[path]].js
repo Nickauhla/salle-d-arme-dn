@@ -313,9 +313,9 @@ const programStmt = (env, trainingSql, p, i, id) =>
 
 function insertTrainingStmts(env, me, t, program, leads, seriesSql = null) {
   const st = [
-    env.DB.prepare(`INSERT INTO trainings (title, theme, date, start_time, end_time, place, level, gear, larp_id, series_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${seriesSql || 'NULL'})`)
-      .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.larp_id),
+    env.DB.prepare(`INSERT INTO trainings (title, theme, date, start_time, end_time, place, level, gear, larp_id, lat, lon, series_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${seriesSql || 'NULL'})`)
+      .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.larp_id, t.lat, t.lon),
     ...leads.map(l => env.DB.prepare(`INSERT INTO training_leads (training_id, user_id) VALUES (${NEW_ID}, ?)`).bind(l.id)),
     ...program.map((p, i) => programStmt(env, NEW_ID, p, i)),
     auditStmt(env, me.id, 'entraînement', NEW_ID, 'création', null, `${t.title} · ${t.date} ${t.start_time}–${t.end_time}${seriesSql ? ' (série)' : ''}`),
@@ -376,9 +376,10 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
     st.push(env.DB.prepare('DELETE FROM program_items WHERE training_id = ?').bind(id),
       ...program.map((p, i) => programStmt(env, '?', p, i, id)));
   }
-  if (st.length) {
-    st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ?, larp_id = ? WHERE id = ?`)
-      .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.cancelled, t.larp_id, id));
+  // Les coordonnées suivent le lieu : pas d'entrée de journal à part.
+  if (st.length || old.lat !== t.lat || old.lon !== t.lon) {
+    st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ?, larp_id = ?, lat = ?, lon = ? WHERE id = ?`)
+      .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.cancelled, t.larp_id, t.lat, t.lon, id));
     await env.DB.batch(st);
     bg(syncTraining(env, url.origin, id).then(() => publishPending(env, url.origin)));
     if (t.cancelled && !old.cancelled && old.registrants.length) bg(notifyCancel(env, old));
@@ -622,9 +623,18 @@ async function setExerciseStatus({ env, me, body, params: [id] }) {
   return json({ ok: true });
 }
 
+// ---------- mots-clés ----------
+// Suggestions communes à tous : union des mots-clés déjà utilisés sur les GN et les exercices.
+async function listTags({ env }) {
+  const { results } = await env.DB.prepare("SELECT tags FROM larps WHERE tags != '' UNION ALL SELECT tags FROM exercises WHERE tags != ''").all();
+  const seen = new Map();
+  for (const t of results.flatMap(r => r.tags.split(', '))) if (!seen.has(t.toLowerCase())) seen.set(t.toLowerCase(), t);
+  return json([...seen.values()].sort((a, b) => a.localeCompare(b, 'fr')));
+}
+
 // ---------- GN ----------
-const LARP_FIELDS = ['name', 'start_date', 'end_date', 'place', 'url', 'description'];
-const LARP_LABEL = { name: 'nom', start_date: 'début', end_date: 'fin', place: 'lieu', url: 'lien', description: 'description' };
+const LARP_FIELDS = ['name', 'start_date', 'end_date', 'place', 'url', 'description', 'tags'];
+const LARP_LABEL = { name: 'nom', start_date: 'début', end_date: 'fin', place: 'lieu', url: 'lien', description: 'description', tags: 'mots-clés' };
 const LARP_STATUS_LABEL = { interested: 'intéressé', registered: 'inscrit auprès de l’orga', confirmed: 'confirmé' };
 
 async function checkLarp(env, id) {
@@ -633,7 +643,7 @@ async function checkLarp(env, id) {
 
 async function listLarps({ env, me }) {
   const { results } = await env.DB.prepare(
-    `SELECT l.id, l.name, l.start_date, l.end_date, l.place,
+    `SELECT l.id, l.name, l.start_date, l.end_date, l.place, l.tags,
        (SELECT count(*) FROM larp_participants p WHERE p.larp_id = l.id) AS participants,
        (SELECT count(*) FROM larp_participants p WHERE p.larp_id = l.id AND p.status = 'confirmed') AS confirmed,
        (SELECT status FROM larp_participants p WHERE p.larp_id = l.id AND p.user_id = ?) AS my_status,
@@ -673,8 +683,8 @@ async function createLarp({ env, me, body }) {
   requireEdit(me);
   const l = cleanLarp(body);
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO larps (name, start_date, end_date, place, url, description, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, me.id),
+    env.DB.prepare('INSERT INTO larps (name, start_date, end_date, place, url, description, tags, lat, lon, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, l.tags, l.lat, l.lon, me.id),
     env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'gn', (SELECT max(id) FROM larps), 'création', NULL, ?)`)
       .bind(me.id, `${l.name} · ${l.start_date}`),
   ]);
@@ -689,9 +699,9 @@ async function updateLarp({ env, me, body, params: [id] }) {
   const l = cleanLarp(body);
   const st = diff(old, l, LARP_FIELDS).map(([f, b, a]) => auditStmt(env, me.id, 'gn', id, LARP_LABEL[f],
     f === 'description' ? `${String(b).length} caractères` : b, f === 'description' ? `${a.length} caractères` : a));
-  if (st.length) await env.DB.batch([
-    env.DB.prepare('UPDATE larps SET name = ?, start_date = ?, end_date = ?, place = ?, url = ?, description = ? WHERE id = ?')
-      .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, id), ...st]);
+  if (st.length || old.lat !== l.lat || old.lon !== l.lon) await env.DB.batch([
+    env.DB.prepare('UPDATE larps SET name = ?, start_date = ?, end_date = ?, place = ?, url = ?, description = ?, tags = ?, lat = ?, lon = ? WHERE id = ?')
+      .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, l.tags, l.lat, l.lon, id), ...st]);
   return json(await loadLarp(env, id));
 }
 
@@ -830,6 +840,7 @@ const ROUTES = [
   ['GET', /^\/profiles\/([\w-]+)$/, getProfile],
   ['PUT', /^\/users\/([\w-]+)\/level$/, setLevel],
   ['PUT', /^\/users\/([\w-]+)\/masteries\/(\d+)$/, setMastery],
+  ['GET', /^\/tags$/, listTags],
   ['GET', /^\/larps$/, listLarps],
   ['POST', /^\/larps$/, createLarp],
   ['GET', /^\/larps\/(\d+)$/, getLarp],
