@@ -33,6 +33,6 @@ test('validation entraînement', () => {
 
 test('programme nettoyé et diff', () => {
   assert.deepEqual(cleanProgram([{ minutes: '15', label: ' Échauffement ' }, { minutes: 5, label: '' }, { minutes: -3, label: 'X', note: 'n' }]),
-    [{ minutes: 15, label: 'Échauffement', note: '' }, { minutes: 0, label: 'X', note: 'n' }]);
+    [{ minutes: 15, label: 'Échauffement', note: '', exercise_id: null }, { minutes: 0, label: 'X', note: 'n', exercise_id: null }]);
   assert.deepEqual(diff({ a: 1, b: null, c: 'x' }, { a: '1', b: '', c: 'y' }, ['a', 'b', 'c']), [['c', 'x', 'y']]);
 });

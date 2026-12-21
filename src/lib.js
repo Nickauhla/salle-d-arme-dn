@@ -63,15 +63,80 @@ export function cleanTraining(b = {}) {
   return t;
 }
 
+const posInt = v => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
+
 export function cleanProgram(items) {
   if (!Array.isArray(items)) return [];
   return items.slice(0, 50)
-    .map(i => ({ minutes: Math.min(600, Math.max(0, Math.round(Number(i?.minutes) || 0))), label: str(i?.label, 200), note: str(i?.note, 500) }))
+    .map(i => ({
+      minutes: Math.min(600, Math.max(0, Math.round(Number(i?.minutes) || 0))),
+      label: str(i?.label, 200), note: str(i?.note, 500), exercise_id: posInt(i?.exercise_id),
+    }))
     .filter(i => i.label);
 }
 
 // Texte lisible d'un programme, pour le journal.
-export const programText = items => items.map(i => `${i.minutes} min ${i.label}${i.note ? ` (${i.note})` : ''}`).join(' · ');
+export const programText = items => items
+  .map(i => `${i.minutes} min ${i.label}${i.exercise_id ? ` [fiche ${i.exercise_id}]` : ''}${i.note ? ` (${i.note})` : ''}`).join(' · ');
+
+// ---------- exercices ----------
+const list = (v, max) => [...new Set(String(v ?? '').split(',').map(s => s.trim()).filter(Boolean))].join(', ').slice(0, max);
+
+export function cleanExercise(b = {}) {
+  const e = {
+    title: str(b.title, 120),
+    weapons: list(b.weapons, 200),
+    level: b.level === '' || b.level == null ? null : Number(b.level),
+    minutes: b.minutes === '' || b.minutes == null ? null : Number(b.minutes),
+    participants: str(b.participants, 40),
+    tags: list(b.tags, 200),
+  };
+  if (!e.title) throw new Invalid('Le titre est obligatoire.');
+  if (e.level !== null && !(Number.isInteger(e.level) && e.level >= 1 && e.level <= 5)) throw new Invalid('Niveau entre 1 et 5.');
+  if (e.minutes !== null && !(Number.isInteger(e.minutes) && e.minutes >= 0 && e.minutes <= 600)) throw new Invalid('Durée invalide.');
+  return e;
+}
+
+// Id d'une vidéo YouTube à partir d'un lien (watch, youtu.be, shorts, embed) ou de l'id seul.
+export function youtubeId(url) {
+  const s = String(url ?? '').trim();
+  if (/^[\w-]{11}$/.test(s)) return s;
+  let u;
+  try { u = new URL(s); } catch { return null; }
+  const host = u.hostname.replace(/^(www|m)\./, '');
+  let id = null;
+  if (host === 'youtu.be') id = u.pathname.slice(1);
+  else if (host === 'youtube.com' || host === 'youtube-nocookie.com')
+    id = u.searchParams.get('v') || (u.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/) || [])[1];
+  return /^[\w-]{11}$/.test(id || '') ? id : null;
+}
+
+export const IMAGE_ID = /^[0-9a-f-]{36}$/;
+
+export function cleanBlocks(blocks) {
+  if (!Array.isArray(blocks)) return [];
+  return blocks.slice(0, 30).map(b => {
+    if (b?.type === 'text') {
+      const content = String(b.content ?? '').trim().slice(0, 20000);
+      return content ? { type: 'text', content } : null;
+    }
+    if (b?.type === 'image') {
+      if (!IMAGE_ID.test(String(b.content))) throw new Invalid('Image invalide.');
+      return { type: 'image', content: String(b.content) };
+    }
+    if (b?.type === 'video') {
+      const id = youtubeId(b.content);
+      if (!id) throw new Invalid('Lien YouTube non reconnu.');
+      return { type: 'video', content: id };
+    }
+    throw new Invalid('Type de bloc inconnu.');
+  }).filter(Boolean);
+}
+
+// Résumé lisible du contenu d'une fiche, pour le journal.
+export const blocksText = blocks => blocks.map(b =>
+  b.type === 'text' ? `texte « ${b.content.replace(/\s+/g, ' ').slice(0, 60)}${b.content.length > 60 ? '…' : ''} »`
+    : b.type === 'image' ? `image ${b.content.slice(0, 8)}` : `vidéo ${b.content}`).join(' · ');
 
 // Champs modifiés entre deux versions : [[champ, avant, après], ...]
 export function diff(before, after, fields) {

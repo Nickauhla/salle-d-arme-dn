@@ -1,9 +1,11 @@
-// La Salle d'Armes — front sans framework. Vues : #planning, #entrainement-<id>, #historique, #membres.
+// La Salle d'Armes — front sans framework.
+// Vues : #planning, #entrainement-<id>, #exercices, #exercice-<id>, #historique, #membres.
+import { md, esc } from './md.js';
 const $ = s => document.querySelector(s);
 const main = $('#main'), sheet = $('#sheet');
-const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 let me = null, users = null, cur = null, prog = [], histType = '';
+let exercises = null, exFilter = { q: '', w: '', l: '' }, curEx = null, blocks = [];
 
 // ---------- dates (heure locale) ----------
 const DAY = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
@@ -38,8 +40,8 @@ const change = (b, a) => `${b != null ? `<q>${esc(b)}</q> → ` : ''}<q>${esc(a 
 
 // ---------- navigation ----------
 function nav(h) {
-  const links = [['planning', 'Planning'], ...(canEdit() ? [['historique', 'Historique']] : []), ...(me.role === 'admin' ? [['membres', 'Membres']] : [])];
-  const on = h.startsWith('entrainement') ? 'planning' : h;
+  const links = [['planning', 'Planning'], ['exercices', 'Exercices'], ...(canEdit() ? [['historique', 'Historique']] : []), ...(me.role === 'admin' ? [['membres', 'Membres']] : [])];
+  const on = h.startsWith('entrainement') ? 'planning' : h.startsWith('exercice') ? 'exercices' : h;
   $('#nav').innerHTML = links.map(([k, l]) => `<a href="#${k}" class="${k === on ? 'on' : ''}">${l}</a>`).join('')
     + `<span class="me">${avatar(me)}${esc(me.name)}<button class="btn alt small" id="logout">Déconnexion</button></span>`;
 }
@@ -51,6 +53,9 @@ async function route() {
   try {
     if (h === 'historique' && canEdit()) { closeSheet(false); return await renderHistory(); }
     if (h === 'membres' && me.role === 'admin') { closeSheet(false); return await renderMembers(); }
+    if (h === 'exercices') { closeSheet(false); return await renderExercises(); }
+    const ex = h.match(/^exercice-(\d+)$/);
+    if (ex) { closeSheet(false); return await renderExercise(+ex[1]); }
     if (main.dataset.view !== 'planning') await renderPlanning();
     const m = h.match(/^entrainement-(\d+)$/);
     if (m) await showTraining(+m[1]); else closeSheet(false);
@@ -132,7 +137,7 @@ async function showTraining(id) {
     <div class="people">${t.leads.length ? t.leads.map(l => `<span>${avatar(l)}${esc(l.name)}</span>`).join('') : '<span class="muted">À définir</span>'}</div>
     <h3>Programme${total ? ` · ${total} min` : ''}</h3>
     ${t.program.length ? `<ol class="prog">${t.program.map(p => `<li><span class="d">${p.minutes}′</span>
-      <div>${esc(p.label)}${p.note ? `<small>${esc(p.note)}</small>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">Programme pas encore défini.</p>'}
+      <div>${p.exercise_id ? `<a href="#exercice-${p.exercise_id}">${esc(p.label)}</a>` : esc(p.label)}${p.note ? `<small>${esc(p.note)}</small>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">Programme pas encore défini.</p>'}
     ${t.gear ? `<h3>Matériel à prévoir</h3><p class="pre">${esc(t.gear)}</p>` : ''}
     ${t.history ? `<h3>Historique</h3><div class="hist">${t.history.map(h =>
       `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}</div>`).join('') || 'Aucune modification.'}</div>` : ''}`);
@@ -143,6 +148,7 @@ const payload = (t, extra = {}) => ({ ...t, leads: t.leads.map(l => l.id), ...ex
 // ---------- formulaire entraînement / série ----------
 async function editForm(t, series = false) {
   users ??= await api('/users');
+  exercises = await api('/exercises');
   const leads = users.filter(u => u.role !== 'member'), sel = new Set((t?.leads || []).map(l => l.id));
   const defDate = iso(weekStart) <= iso(new Date()) && iso(new Date()) <= iso(addDays(weekStart, 6)) ? iso(new Date()) : iso(weekStart);
   openSheet(`<button class="icon x" data-close aria-label="Fermer">×</button>
@@ -180,6 +186,9 @@ function drawProg() {
   $('#pl').innerHTML = prog.map((p, i) => `<div class="pitem" data-i="${i}">
       <label>Minutes<input type="number" min="0" max="600" data-k="minutes" value="${p.minutes}"></label>
       <div class="f"><label>Bloc<input data-k="label" maxlength="200" value="${esc(p.label)}" placeholder="Échauffement, exercice, combat libre…"></label>
+        <label>Fiche d’exercice<select data-k="exercise_id"><option value="">Aucune</option>
+          ${exercises.filter(e => e.status === 'validated' || e.id === p.exercise_id).map(e =>
+            `<option value="${e.id}" ${e.id === p.exercise_id ? 'selected' : ''}>${esc(e.title)}</option>`).join('')}</select></label>
         <label>Note<input data-k="note" maxlength="500" value="${esc(p.note)}"></label></div>
       <div class="b"><button type="button" class="icon" data-mv="-1" aria-label="Monter le bloc">↑</button>
         <button type="button" class="icon" data-mv="1" aria-label="Descendre le bloc">↓</button>
@@ -213,16 +222,163 @@ async function save(form, t, series) {
   } catch (e) { $('#ferr').textContent = e.message; btn.disabled = false; }
 }
 
+// ---------- exercices ----------
+const KIND = { text: 'Fiche', image: 'Schéma', video: 'Vidéo' };
+const STATUS = { proposed: 'À valider', validated: 'Validé', rejected: 'Refusé' };
+const exMeta = e => [e.level && `niveau ${e.level} conseillé`, e.minutes && `${e.minutes} min`, e.participants && `${e.participants} participants`]
+  .filter(Boolean).map(esc).join(' · ');
+const weaponsOf = list => [...new Set(list.flatMap(e => e.weapons ? e.weapons.split(', ') : []))].sort((a, b) => a.localeCompare(b));
+
+async function renderExercises() {
+  exercises = await api('/exercises');
+  const weapons = weaponsOf(exercises);
+  main.dataset.view = 'exercices';
+  main.innerHTML = `<div class="wrap">
+    <div class="wk"><h2>Exercices</h2>
+      <button class="btn small" id="new-ex">${canEdit() ? '+ Nouvel exercice' : '+ Proposer un exercice'}</button></div>
+    <div class="tools">
+      <label>Rechercher<input type="search" id="exq" value="${esc(exFilter.q)}" placeholder="Titre, arme, mot-clé…"></label>
+      <label>Arme<select id="exw"><option value="">Toutes</option>${weapons.map(w => `<option ${w === exFilter.w ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label>
+      <label>Niveau<select id="exl"><option value="">Tous</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${String(n) === exFilter.l ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    </div>
+    <div id="exlist"></div></div>`;
+  drawExercises();
+}
+
+function drawExercises() {
+  const q = exFilter.q.trim().toLowerCase();
+  const shown = exercises.filter(e =>
+    (!q || `${e.title} ${e.weapons} ${e.tags}`.toLowerCase().includes(q)) &&
+    (!exFilter.w || e.weapons.split(', ').includes(exFilter.w)) &&
+    (!exFilter.l || String(e.level) === exFilter.l));
+  const card = e => `<a class="excard" href="#exercice-${e.id}">
+      ${e.status === 'proposed' ? '<span class="par">À valider</span>' : ''}
+      <h3>${esc(e.title)}</h3>
+      ${e.weapons ? `<div class="th">${esc(e.weapons)}</div>` : ''}
+      ${exMeta(e) ? `<div class="meta">${exMeta(e)}</div>` : ''}
+      <div class="kinds">${(e.kinds || '').split(',').filter(Boolean).map(k => `<span>${KIND[k]}</span>`).join('')}</div></a>`;
+  const pending = shown.filter(e => e.status === 'proposed'), ok = shown.filter(e => e.status !== 'proposed');
+  $('#exlist').innerHTML =
+    (pending.length ? `<h3 class="sub">${canEdit() ? 'Propositions à valider' : 'Mes propositions en attente'}</h3><div class="exgrid">${pending.map(card).join('')}</div>` : '')
+    + (ok.length ? `${pending.length ? '<h3 class="sub">Base d’exercices</h3>' : ''}<div class="exgrid">${ok.map(card).join('')}</div>`
+      : `<p class="empty">${exercises.length ? 'Aucun exercice ne correspond.' : 'Aucun exercice pour l’instant.'}</p>`);
+}
+
+const blockHtml = b => b.type === 'text' ? `<div class="md">${md(b.content)}</div>`
+  : b.type === 'image' ? `<figure><img src="/api/images/${esc(b.content)}" alt="" loading="lazy"></figure>`
+  : `<div class="video"><iframe src="https://www.youtube-nocookie.com/embed/${esc(b.content)}" title="Vidéo YouTube"
+      allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen loading="lazy"></iframe></div>`;
+
+async function renderExercise(id) {
+  const e = curEx = await api('/exercises/' + id);
+  main.dataset.view = 'exercice';
+  main.innerHTML = `<div class="wrap narrow">
+    <a href="#exercices" class="back">← Tous les exercices</a>
+    ${e.weapons ? `<div class="kicker">${esc(e.weapons)}</div>` : ''}
+    <h2 class="extitle">${esc(e.title)}${e.status !== 'validated' ? ` <span class="tagc">${STATUS[e.status]}</span>` : ''}</h2>
+    <div class="facts">${exMeta(e) ? `<span>${exMeta(e)}</span>` : ''}<span>Proposé par <b>${esc(e.author)}</b></span>
+      ${e.tags ? `<span>Mots-clés : ${esc(e.tags)}</span>` : ''}</div>
+    ${e.can_modify || (canEdit() && e.status !== 'validated') ? `<div class="acts">
+      ${e.can_modify ? '<button class="btn" id="ex-edit">Modifier</button>' : ''}
+      ${canEdit() && e.status !== 'validated' ? '<button class="btn alt" data-status="validated">Valider</button>' : ''}
+      ${canEdit() && e.status === 'proposed' ? '<button class="btn warn" data-status="rejected">Refuser</button>' : ''}</div>` : ''}
+    <article class="exbody">${e.blocks.map(blockHtml).join('') || '<p class="muted">Pas encore de contenu.</p>'}</article>
+    <h3>Utilisé dans</h3>
+    ${e.used_in.length ? `<ul class="used">${e.used_in.map(t => `<li><a href="#entrainement-${t.id}">${esc(t.title)}</a> — ${longDate(t.date)}</li>`).join('')}</ul>`
+      : '<p class="muted">Aucun entraînement pour l’instant.</p>'}
+    ${e.history ? `<h3>Historique</h3><div class="hist">${e.history.map(h =>
+      `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}</div>`).join('')}</div>` : ''}
+  </div>`;
+}
+
+function exerciseForm(e) {
+  blocks = (e?.blocks || []).map(b => ({ ...b, content: b.type === 'video' ? `https://www.youtube.com/watch?v=${b.content}` : b.content }));
+  const known = weaponsOf(exercises || []);
+  main.dataset.view = 'exercice-form';
+  main.innerHTML = `<div class="wrap narrow">
+    <button type="button" class="back" data-go="${e ? 'exercice-' + e.id : 'exercices'}">← Retour sans enregistrer</button>
+    <h2 class="extitle">${e ? 'Modifier l’exercice' : canEdit() ? 'Nouvel exercice' : 'Proposer un exercice'}</h2>
+    ${!e && !canEdit() ? '<p class="muted">Ta proposition sera visible par tous après validation par un référent.</p>' : ''}
+    <form id="exf" novalidate>
+      <label>Titre<input name="title" required maxlength="120" value="${esc(e?.title)}"></label>
+      <label>Armes concernées (séparées par des virgules)<input name="weapons" maxlength="200" value="${esc(e?.weapons)}" list="weapons-list" placeholder="Épée, Épée et bouclier…"></label>
+      <datalist id="weapons-list">${known.map(w => `<option value="${esc(w)}">`).join('')}</datalist>
+      <div class="grid2">
+        <label>Niveau conseillé<select name="level"><option value="">Tous niveaux</option>
+          ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${e?.level === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <label>Durée (min)<input type="number" name="minutes" min="0" max="600" value="${esc(e?.minutes)}"></label>
+        <label>Participants<input name="participants" maxlength="40" value="${esc(e?.participants)}" placeholder="2, 6 à 10…"></label>
+      </div>
+      <label>Mots-clés (séparés par des virgules)<input name="tags" maxlength="200" value="${esc(e?.tags)}"></label>
+      <fieldset><legend>Contenu</legend><div id="bl"></div>
+        <div class="row"><button type="button" class="btn alt small" data-add="text">+ Texte</button>
+          <button type="button" class="btn alt small" data-add="image">+ Image</button>
+          <button type="button" class="btn alt small" data-add="video">+ Vidéo YouTube</button>
+          <input type="file" id="imgfile" accept="image/jpeg,image/png,image/webp,image/gif" hidden></div></fieldset>
+      <p class="err" id="exerr" role="alert"></p>
+      <div class="acts"><button class="btn" id="ex-save">${e ? 'Enregistrer' : canEdit() ? 'Créer l’exercice' : 'Envoyer la proposition'}</button></div>
+    </form></div>`;
+  drawBlocks();
+  $('#exf').onsubmit = ev => { ev.preventDefault(); saveExercise(ev.target, e); };
+}
+
+function drawBlocks() {
+  $('#bl').innerHTML = blocks.map((b, i) => `<div class="bitem" data-i="${i}">
+      <div class="bhead"><b>${b.type === 'text' ? 'Texte' : b.type === 'image' ? 'Image' : 'Vidéo YouTube'}</b>
+        <span class="b"><button type="button" class="icon" data-bmv="-1" aria-label="Monter">↑</button>
+        <button type="button" class="icon" data-bmv="1" aria-label="Descendre">↓</button>
+        <button type="button" class="icon" data-brm aria-label="Supprimer">×</button></span></div>
+      ${b.type === 'text' ? `<textarea data-bk="1" rows="6" aria-label="Texte" placeholder="# Titre, - liste, **gras**, *italique*">${esc(b.content)}</textarea>`
+        : b.type === 'image' ? `<img class="thumb" src="/api/images/${esc(b.content)}" alt="">`
+        : `<input data-bk="1" aria-label="Lien YouTube" value="${esc(b.content)}" placeholder="https://www.youtube.com/watch?v=…">`}</div>`).join('')
+    || '<p class="muted">Ajoute du texte, des images ou des vidéos.</p>';
+}
+
+// Réduit l'image (1600 px max, WebP) avant envoi. Les GIF sont envoyés tels quels pour garder l'animation.
+async function shrink(file) {
+  if (file.type === 'image/gif') return file;
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, 'image/webp', 0.85));
+}
+
+async function uploadImage(file) {
+  $('#exerr').textContent = 'Envoi de l’image…';
+  try {
+    const blob = await shrink(file);
+    const r = await fetch('/api/images', { method: 'POST', headers: { 'content-type': blob.type }, body: blob });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'Envoi impossible.');
+    blocks.push({ type: 'image', content: data.id });
+    drawBlocks();
+    $('#exerr').textContent = '';
+  } catch (err) { $('#exerr').textContent = err.message; }
+}
+
+async function saveExercise(form, e) {
+  const body = { ...Object.fromEntries(new FormData(form)), blocks };
+  const btn = $('#ex-save'); btn.disabled = true;
+  try {
+    const saved = await api(e ? '/exercises/' + e.id : '/exercises', { method: e ? 'PUT' : 'POST', body });
+    toast(e ? 'Exercice enregistré' : saved.status === 'proposed' ? 'Proposition envoyée' : 'Exercice créé');
+    if (location.hash === '#exercice-' + saved.id) await renderExercise(saved.id); else location.hash = 'exercice-' + saved.id;
+  } catch (err) { $('#exerr').textContent = err.message; btn.disabled = false; }
+}
+
 // ---------- historique ----------
 async function renderHistory() {
   const rows = await api('/history' + (histType ? '?type=' + encodeURIComponent(histType) : ''));
   main.dataset.view = 'historique';
   main.innerHTML = `<div class="wrap"><div class="wk"><h2>Historique des modifications</h2></div>
-    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['profil', 'Profils']]
+    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils']]
       .map(([v, l]) => `<option value="${v}" ${v === histType ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     ${rows.length ? `<div class="scroll"><table><thead><tr><th>Date</th><th>Auteur</th><th>Objet</th><th>Champ</th><th>Changement</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${when(r.at)}</td><td>${esc(r.actor)}</td>
-        <td>${r.object_type === 'entraînement' ? `<a href="#entrainement-${esc(r.object_id)}">${esc(r.label || 'Entraînement ' + r.object_id)}</a>` : esc(r.label || r.object_id)}</td>
+        <td>${r.object_type === 'entraînement' ? `<a href="#entrainement-${esc(r.object_id)}">${esc(r.label || 'Entraînement ' + r.object_id)}</a>`
+          : r.object_type === 'exercice' ? `<a href="#exercice-${esc(r.object_id)}">${esc(r.label || 'Exercice ' + r.object_id)}</a>` : esc(r.label || r.object_id)}</td>
         <td>${esc(r.field)}</td><td class="chg">${change(r.before, r.after)}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="empty">Aucune modification enregistrée.</p>'}</div>`;
 }
@@ -270,16 +426,48 @@ document.addEventListener('click', async e => {
       else { const j = i + Number(el.dataset.mv); if (j < 0 || j >= prog.length) return; [prog[i], prog[j]] = [prog[j], prog[i]]; }
       return drawProg();
     }
+    if (el.dataset.go) return location.hash === '#' + el.dataset.go ? route() : void (location.hash = el.dataset.go);
+    if (el.id === 'new-ex') return exerciseForm(null);
+    if (el.id === 'ex-edit') { exercises ??= await api('/exercises'); return exerciseForm(curEx); }
+    if (el.dataset.status) {
+      el.disabled = true;
+      await api(`/exercises/${curEx.id}/status`, { method: 'POST', body: { status: el.dataset.status } });
+      toast(el.dataset.status === 'validated' ? 'Exercice validé' : 'Proposition refusée');
+      return await renderExercise(curEx.id);
+    }
+    if (el.dataset.add) {
+      if (el.dataset.add === 'image') return $('#imgfile').click();
+      blocks.push({ type: el.dataset.add, content: '' }); drawBlocks();
+      return $('#bl .bitem:last-child [data-bk]')?.focus();
+    }
+    const bitem = el.closest('.bitem');
+    if (bitem && (el.dataset.bmv || el.hasAttribute('data-brm'))) {
+      const i = Number(bitem.dataset.i);
+      if (el.hasAttribute('data-brm')) blocks.splice(i, 1);
+      else { const j = i + Number(el.dataset.bmv); if (j < 0 || j >= blocks.length) return; [blocks[i], blocks[j]] = [blocks[j], blocks[i]]; }
+      return drawBlocks();
+    }
     if (el.id === 'logout') { await api('/auth/logout', { method: 'POST', body: {} }); me = null; return renderLogin(); }
   } catch (err) { toast(err.message); el.disabled = false; }
 });
 
 document.addEventListener('input', e => {
   const k = e.target.dataset.k, item = e.target.closest('.pitem');
-  if (k && item) prog[Number(item.dataset.i)][k] = k === 'minutes' ? Number(e.target.value) : e.target.value;
+  if (k && item) {
+    const p = prog[Number(item.dataset.i)];
+    p[k] = k === 'minutes' ? Number(e.target.value) : k === 'exercise_id' ? (Number(e.target.value) || null) : e.target.value;
+    // Choisir une fiche remplit le libellé et la durée s'ils sont vides.
+    const ex = k === 'exercise_id' && exercises.find(x => x.id === p.exercise_id);
+    if (ex && !p.label.trim()) { p.label = ex.title; item.querySelector('[data-k=label]').value = ex.title; }
+    if (ex && ex.minutes && !p.minutes) { p.minutes = ex.minutes; item.querySelector('[data-k=minutes]').value = ex.minutes; }
+  }
+  const bi = e.target.closest('.bitem');
+  if (bi && e.target.dataset.bk) blocks[Number(bi.dataset.i)].content = e.target.value;
+  if (['exq', 'exw', 'exl'].includes(e.target.id)) { exFilter[e.target.id.slice(2)] = e.target.value; drawExercises(); }
 });
 
 document.addEventListener('change', async e => {
+  if (e.target.id === 'imgfile' && e.target.files[0]) { await uploadImage(e.target.files[0]); e.target.value = ''; return; }
   if (e.target.id === 'htype') { histType = e.target.value; return renderHistory().catch(err => toast(err.message)); }
   const id = e.target.dataset.role;
   if (id) {
