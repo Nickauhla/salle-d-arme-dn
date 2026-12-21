@@ -70,7 +70,6 @@ legend{font-size:15px;color:var(--mute);padding:0 4px}
 .wk h2{font-size:clamp(34px,5vw,46px);font-weight:700;text-transform:capitalize}
 .wk h2 small{display:block;font:700 13px 'Alegreya Sans',sans-serif;letter-spacing:.1em;text-transform:uppercase;color:var(--red);margin-bottom:4px}
 .empty{padding:40px 20px;text-align:center;background:var(--paper);border-radius:20px;color:var(--mute)}
-.map{color:#ffd2b8;font-size:14px;font-weight:700;text-underline-offset:3px}
 
 /* affiche du prochain entraînement */
 .poster{display:grid;grid-template-columns:minmax(0,1fr) 190px;background:var(--navy);color:#fff;border-radius:26px;overflow:hidden;margin-bottom:36px;box-shadow:0 24px 50px -28px #0b1226;animation:pop 260ms var(--ease) backwards}
@@ -89,8 +88,8 @@ legend{font-size:15px;color:var(--mute);padding:0 4px}
 .gf .btn.on{background:#ffffff26;color:#fff}
 .aside{background:#00000024;padding:24px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;text-align:center}
 .aside .big{font:700 104px/1 var(--title);font-variant-numeric:lining-nums}
-.aside .mo{font-size:15px;color:#ffffffc7;text-transform:capitalize;margin-bottom:12px}
-@media(max-width:720px){.poster{grid-template-columns:1fr}.poster .pl{padding:24px 20px}.aside{order:-1;flex-direction:row;justify-content:flex-start;gap:12px;padding:14px 20px}.aside .big{font-size:52px}.aside .mo{margin:0}.aside .map{margin-left:auto}}
+.aside .mo{font-size:15px;color:#ffffffc7;text-transform:capitalize}
+@media(max-width:720px){.poster{grid-template-columns:1fr}.poster .pl{padding:24px 20px}.aside{order:-1;flex-direction:row;justify-content:flex-start;gap:12px;padding:14px 20px}.aside .big{font-size:52px}.aside .mo{margin:0}}
 
 /* calendrier du mois : semaine allégée, dimanche large */
 .cal{display:grid;grid-template-columns:repeat(6,minmax(0,.7fr)) minmax(0,3.6fr);gap:8px 6px}

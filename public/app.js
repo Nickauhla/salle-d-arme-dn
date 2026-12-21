@@ -252,7 +252,7 @@ function poster(list, cmap) {
           <b>${esc(t.title)}</b>${common ? '' : `<em>${esc(t.start_time)} – ${esc(t.end_time)} · ${placeShort(t.place)}</em>`}
           ${t.theme && t.leads.length ? `<em>${esc(t.theme)}</em>` : ''}</button>
         <div class="gf"><span>${regCount(t)}</span>${regButton(t, t.registered, 'btn')}</div></div>`).join('')}</div></div>
-    <div class="aside"><div class="big">${d.getDate()}</div><div class="mo">${MONTH[d.getMonth()]}</div>${common ? mapLink(t0.place) : ''}</div></section>`;
+    <div class="aside"><div class="big">${d.getDate()}</div><div class="mo">${MONTH[d.getMonth()]}</div></div></section>`;
 }
 
 async function renderPlanning() {
