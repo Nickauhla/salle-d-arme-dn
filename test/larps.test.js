@@ -24,3 +24,10 @@ test('entraînement : GN lié facultatif', () => {
   assert.equal(cleanTraining({ ...base, larp_id: '4' }).larp_id, 4);
   assert.equal(cleanTraining({ ...base, larp_id: '' }).larp_id, null);
 });
+
+test('groupe : nom obligatoire, chef membre ou texte', async () => {
+  const { cleanGroup } = await import('../src/lib.js');
+  assert.deepEqual(cleanGroup({ name: ' Loups ', leader_name: ' Bob ' }), { name: 'Loups', description: '', leader_id: null, leader_name: 'Bob' });
+  assert.equal(cleanGroup({ name: 'x', leader_id: '42', leader_name: 'Bob' }).leader_name, '');
+  assert.throws(() => cleanGroup({ name: ' ' }), Invalid);
+});

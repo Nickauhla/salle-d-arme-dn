@@ -187,6 +187,16 @@ export function cleanGear(b = {}) {
   return g;
 }
 
+export const GROUP_MODES = ['referent', 'join', 'open'];
+
+// Chef : un membre du site (leader_id) ou un nom libre (leader_name), jamais les deux.
+export function cleanGroup(b = {}) {
+  const leader_id = str(b.leader_id, 40) || null;
+  const g = { name: str(b.name, 80), description: str(b.description, 1000), leader_id, leader_name: leader_id ? '' : str(b.leader_name, 80) };
+  if (!g.name) throw new Invalid('Le nom du groupe est obligatoire.');
+  return g;
+}
+
 // ---------- lieux ----------
 export function cleanPlace(b = {}) {
   const p = { name: str(b.name, 160), address: str(b.address, 300), info: str(b.info, 1000) };

@@ -252,3 +252,33 @@ li.cancelled a{text-decoration:line-through}
 .sugg li{padding:8px 10px;border-radius:4px;cursor:pointer;line-height:1.3}.sugg li small{display:block;color:var(--mute);font-size:13px}
 .sugg li.own{font-weight:500}.sugg li.own::before{content:'★ ';color:var(--gold)}
 .sugg li:hover,.sugg li[aria-selected=true]{background:var(--bg)}
+/* groupes d'un GN */
+.gmode{margin-bottom:12px}
+.groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:12px;align-items:start}
+.gcard,.gloose{background:var(--paper);border-radius:16px;padding:12px 14px;box-shadow:0 0 0 1px var(--line);display:flex;flex-direction:column;gap:10px;transition:box-shadow 150ms ease-out,background-color 150ms ease-out}
+.gloose{margin-top:12px;background:transparent;box-shadow:0 0 0 1px var(--line) inset;border:1px dashed transparent}
+.gloose .grp{margin:0}
+.gcard header{display:flex;align-items:center;gap:8px}
+.gcard h4{font-family:var(--title);font-size:24px;line-height:1.05;margin:0;flex:1;min-width:0;overflow-wrap:break-word;hyphens:auto}
+.gcount{min-width:30px;height:26px;padding:0 8px;border-radius:13px;background:var(--navy);color:#fff;font-weight:700;font-size:14px;display:inline-grid;place-items:center;font-variant-numeric:tabular-nums}
+.gcard header .icon{width:32px;height:32px;flex:none}
+.gdesc{margin:0;color:var(--mute);font-size:15px;white-space:pre-line}
+.gleader{display:flex;align-items:center;gap:8px;font-size:15px}
+.gleader small{display:block;font-size:13px;color:var(--mute)}
+.gleader.alert .av{box-shadow:0 0 0 2px var(--paper),0 0 0 4px var(--gold)}
+.gleader.alert small{color:var(--orange-d);font-weight:700}
+.gpeople{display:flex;flex-direction:column;gap:6px}
+.gp{display:flex;align-items:center;gap:8px;min-height:36px;border-radius:10px;padding:2px 4px 2px 2px}
+.gp[draggable]{cursor:grab}
+.gp[draggable]:hover{background:#fdf6e6}
+.gp.dragging{opacity:.4}
+.gpn{flex:1;min-width:0}
+.av.hand{background:#efe7d6;color:var(--mute)}
+.chief{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--gold);margin-left:4px}
+.gmove{width:auto;max-width:42%;height:32px;padding:0 6px;font-size:13px;border-radius:8px;color:var(--mute)}
+[data-drop].over{background:#fff4ea;box-shadow:0 0 0 2px var(--orange)}
+.gadd{display:flex;gap:6px}
+.gadd input{height:36px;padding:0 10px;font-size:14px}
+.gadd .btn{flex:none}
+.gform{display:grid;gap:10px;margin-top:12px;background:var(--paper);border-radius:16px;box-shadow:0 0 0 1px var(--line);padding:12px}
+.gform .grp{margin:0}

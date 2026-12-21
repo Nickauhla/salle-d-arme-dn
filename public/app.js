@@ -624,6 +624,7 @@ async function renderLarp(id) {
 async function larpForm(l) {
   api('/tags').then(t => tagPool = t, () => {});
   await loadPlaces();
+    ${groupsHtml(l)}
   main.dataset.view = 'gn-form';
   main.innerHTML = `<div class="wrap narrow">
     <button type="button" class="back" data-go="${l ? 'gn-' + l.id : 'gn'}">← Retour sans enregistrer</button>
@@ -654,8 +655,110 @@ async function larpForm(l) {
 // ---------- historique ----------
 async function renderHistory() {
   const rows = await api('/history' + (histType ? '?type=' + encodeURIComponent(histType) : ''));
+  if (l.manage) bindGroupForms(l);
+}
+
+// ---------- groupes d'un GN ----------
+const GMODE = { referent: 'Référents seulement', join: 'Chacun choisit son groupe', open: 'Tout le monde' };
+const gcount = g => g.members.length + (g.leader_name ? 1 : 0);   // un chef saisi en texte compte comme une personne
+const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
+
+function groupsHtml(l) {
+  const placed = new Set(l.groups.flatMap(g => g.members.map(m => m.id)));
+  const loose = l.participants.filter(p => !placed.has(p.id));
+  const mine = l.groups.find(g => g.members.some(m => m.id === me.id));
+  const moveTo = (p, gid) => `<select class="gmove" aria-label="Déplacer ${esc(p.name)} vers un groupe" ${p.id ? `data-user="${esc(p.id)}"` : `data-entry="${p.entry_id}"`}>
+      <option value="">${p.id ? 'Sans groupe' : 'Retirer'}</option>${l.groups.map(g => `<option value="${g.id}" ${g.id === gid ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`;
+  const chip = (p, g) => `<span class="gp" ${l.manage ? `draggable="true" ${p.id ? `data-user="${esc(p.id)}"` : `data-entry="${p.entry_id}"`}` : ''}>
+      ${p.id ? avatar(p) : '<span class="av hand" aria-hidden="true">✎</span>'}<span class="gpn">${esc(p.name)}${p.id && p.id === g?.leader_id ? ' <b class="chief" title="Chef de groupe">chef</b>' : ''}${lvl(p.level)}</span>
+      ${l.manage && l.groups.length ? moveTo(p, g?.id) : ''}</span>`;
+  // Chef déjà dans le groupe : badge sur sa puce. Sinon (hors site, ou membre qui ne participe pas) : ligne en tête.
+  const leader = g => g.members.some(m => m.id && m.id === g.leader_id) ? '' : g.leader_id ? `<div class="gleader${g.leader_in ? '' : ' alert'}">${avatar({ id: g.leader_id, name: g.leader, avatar: g.leader_avatar })}
+        <span>Chef : <b>${esc(g.leader)}</b>${g.leader_in ? '' : '<small>n’a pas indiqué participer à ce GN</small>'}</span></div>`
+    : g.leader_name ? `<div class="gleader"><span class="av hand" aria-hidden="true">✎</span><span>Chef : <b>${esc(g.leader_name)}</b><small>hors site</small></span></div>` : '';
+  const card = g => `<section class="gcard" data-drop="${g.id}">
+      <header><h4>${esc(g.name)}</h4><span class="gcount" aria-label="${plural(gcount(g), 'personne')}">${gcount(g)}</span>
+        ${l.manage ? `<button class="icon" data-gedit="${g.id}" aria-label="Modifier le groupe ${esc(g.name)}">✎</button>
+          <button class="icon" data-gdel="${g.id}" aria-label="Supprimer le groupe ${esc(g.name)}">×</button>` : ''}</header>
+      ${leader(g)}
+      ${g.description ? `<p class="gdesc">${esc(g.description)}</p>` : ''}
+      ${g.members.length ? `<div class="gpeople">${g.members.map(m => chip(m, g)).join('')}</div>` : leader(g) ? '' : '<p class="muted">Personne pour l’instant.</p>'}
+      ${l.my_status && (l.join || l.manage) ? (mine?.id === g.id ? '<button class="btn alt small" data-gjoin="">Quitter ce groupe</button>'
+        : `<button class="btn ${mine ? 'alt ' : ''}small" data-gjoin="${g.id}">${mine ? 'Changer pour ce groupe' : 'Rejoindre'}</button>`) : ''}
+      ${l.manage ? `<form class="gadd" data-gadd="${g.id}"><input name="name" maxlength="80" required placeholder="Personne hors site" aria-label="Ajouter une personne hors site au groupe ${esc(g.name)}">
+        <button class="btn alt small">Ajouter</button></form>` : ''}
+    </section>`;
+  const hint = !l.groups.length ? (l.manage ? 'Aucun groupe pour l’instant : crée le premier ci-dessous.' : 'Aucun groupe pour l’instant.')
+    : !l.my_status ? 'Indique ta participation pour entrer dans un groupe.'
+    : !l.join && !l.manage ? 'Les groupes de ce GN sont attribués par les référents.' : '';
+  return `<h3>Groupes · ${l.groups.length}</h3>
+    ${canEdit() ? `<div class="seg gmode" role="group" aria-label="Qui organise les groupes">${Object.entries(GMODE).map(([k, v]) =>
+      `<button class="${l.group_mode === k ? 'on' : ''}" data-gmode="${k}" aria-pressed="${l.group_mode === k}">${v}</button>`).join('')}</div>` : ''}
+    ${hint ? `<p class="muted">${hint}</p>` : ''}
+    ${l.groups.length ? `<div class="groups">${l.groups.map(card).join('')}</div>
+      ${loose.length ? `<div class="gloose" data-drop=""><p class="grp">Sans groupe · ${loose.length}</p><div class="gpeople">${loose.map(p => chip(p, null)).join('')}</div></div>` : ''}` : ''}
+    ${l.manage ? `<form id="grpf" class="gform"><input type="hidden" name="gid">
+      <p class="grp" id="grpt">Nouveau groupe</p>
+      <div class="grid2"><label>Nom<input name="name" maxlength="80" required></label>
+        <label>Chef de groupe (facultatif)<input name="leader" maxlength="80" list="grp-users" autocomplete="off" placeholder="Membre du site ou nom libre"></label></div>
+      <datalist id="grp-users">${l.users.map(u => `<option value="${esc(u.name)}">`).join('')}</datalist>
+      <label>Description<textarea name="description" rows="2" maxlength="1000"></textarea></label>
+      <div class="row"><button class="btn small">Créer le groupe</button><button type="button" class="btn alt small" id="grpx" hidden>Annuler</button></div></form>` : ''}`;
+}
+
+async function placeInGroup(key, gid) {
+  await api(`/larps/${curLarp.id}/placement`, { method: 'PUT', body: { ...key, group_id: gid || null } });
+  await renderLarp(curLarp.id);
+}
+
+function bindGroupForms(l) {
+  const f = $('#grpf');
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const name = f.leader.value.trim(), u = name && l.users.find(x => x.name.toLowerCase() === name.toLowerCase());   // ponytail: homonymes → premier membre trouvé
+    const body = { name: f.name.value, description: f.description.value, leader_id: u?.id || null, leader_name: u ? '' : name };
+    try {
+      await api(`/larps/${l.id}/groups${f.gid.value ? '/' + f.gid.value : ''}`, { method: f.gid.value ? 'PUT' : 'POST', body });
+      toast(f.gid.value ? 'Groupe enregistré' : 'Groupe créé'); await renderLarp(l.id);
+    } catch (err) { toast(err.message); }
+  };
+  $('#grpx').onclick = () => { f.reset(); f.gid.value = ''; $('#grpt').textContent = 'Nouveau groupe'; f.querySelector('.btn').textContent = 'Créer le groupe'; $('#grpx').hidden = true; };
+  for (const a of document.querySelectorAll('.gadd')) a.onsubmit = async e => {
+    e.preventDefault();
+    try { await api(`/larps/${l.id}/groups/${a.dataset.gadd}/people`, { method: 'POST', body: { name: a.name.value } }); toast('Ajouté'); await renderLarp(l.id); }
+    catch (err) { toast(err.message); }
+  };
+}
+
+function editGroup(gid) {
+  const g = curLarp.groups.find(x => x.id === gid), f = $('#grpf');
+  f.gid.value = g.id; f.name.value = g.name; f.leader.value = g.leader || g.leader_name; f.description.value = g.description;
+  $('#grpt').textContent = `Modifier « ${g.name} »`; f.querySelector('.btn').textContent = 'Enregistrer le groupe'; $('#grpx').hidden = false;
+  f.scrollIntoView({ behavior: 'smooth', block: 'center' }); f.name.focus({ preventScroll: true });
   main.dataset.view = 'historique';
   main.innerHTML = `<div class="wrap"><div class="wk"><h2>Historique des modifications</h2></div>
+// Glisser-déposer (souris) ; le menu de chaque personne reste la voie au clavier et au doigt.
+document.addEventListener('dragstart', e => {
+  const p = e.target.closest?.('.gp[draggable]');
+  if (!p) return;
+  e.dataTransfer.setData('text/plain', JSON.stringify(p.dataset.user ? { user_id: p.dataset.user } : { entry_id: Number(p.dataset.entry) }));
+  e.dataTransfer.effectAllowed = 'move'; p.classList.add('dragging');
+});
+document.addEventListener('dragend', e => e.target.classList?.remove('dragging'));
+document.addEventListener('dragover', e => {
+  const z = e.target.closest?.('[data-drop]');
+  if (!z || !document.querySelector('.gp.dragging')) return;
+  e.preventDefault();
+  document.querySelectorAll('.over').forEach(x => x !== z && x.classList.remove('over')); z.classList.add('over');
+});
+document.addEventListener('dragleave', e => { const z = e.target.closest?.('[data-drop]'); if (z && !z.contains(e.relatedTarget)) z.classList.remove('over'); });
+document.addEventListener('drop', async e => {
+  const z = e.target.closest?.('[data-drop]');
+  if (!z) return;
+  e.preventDefault(); z.classList.remove('over');
+  try { await placeInGroup(JSON.parse(e.dataTransfer.getData('text/plain')), z.dataset.drop); } catch (err) { toast(err.message); }
+});
+
     <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['gn', 'GN'], ['arme', 'Armes'], ['lieu', 'Lieux']]
       .map(([v, l]) => `<option value="${v}" ${v === histType ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     ${rows.length ? `<div class="scroll"><table><thead><tr><th>Date</th><th>Auteur</th><th>Objet</th><th>Champ</th><th>Changement</th></tr></thead><tbody>
@@ -854,6 +957,17 @@ document.addEventListener('submit', async e => {
     const p = places.find(x => x.name === f.name.value.trim());
     toast(p && p.address && p.lat == null ? 'Lieu enregistré, mais adresse introuvable sur le plan' : id ? 'Lieu enregistré' : 'Lieu ajouté');
     await renderMembers();
+    if (el.dataset.gmode) {
+      await api(`/larps/${curLarp.id}/group-mode`, { method: 'PUT', body: { mode: el.dataset.gmode } });
+      toast('Mode des groupes enregistré'); return await renderLarp(curLarp.id);
+    }
+    if (el.dataset.gjoin !== undefined) { el.disabled = true; await placeInGroup({ user_id: me.id }, el.dataset.gjoin); return toast(el.dataset.gjoin ? 'Groupe rejoint' : 'Groupe quitté'); }
+    if (el.dataset.gedit) return editGroup(Number(el.dataset.gedit));
+    if (el.dataset.gdel) {
+      const g = curLarp.groups.find(x => x.id === Number(el.dataset.gdel));
+      if (!confirm(`Supprimer le groupe « ${g.name} » ? Ses membres repassent sans groupe, les personnes hors site sont retirées.`)) return;
+      await api(`/larps/${curLarp.id}/groups/${g.id}`, { method: 'DELETE', body: {} }); toast('Groupe supprimé'); return await renderLarp(curLarp.id);
+    }
   } catch (err) { toast(err.message); }
 });
 
@@ -943,3 +1057,8 @@ addEventListener('hashchange', route);
   try { me = await api('/me'); } catch { return renderLogin(); }
   route();
 })();
+  if (e.target.classList.contains('gmove')) {
+    const d = e.target.dataset;
+    try { await placeInGroup(d.user ? { user_id: d.user } : { entry_id: Number(d.entry) }, e.target.value); } catch (err) { toast(err.message); }
+    return;
+  }
