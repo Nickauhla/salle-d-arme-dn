@@ -623,6 +623,7 @@ async function renderLarp(id) {
     <h3>Participants · ${l.participants.length}</h3>
     ${l.participants.length ? Object.entries(PART).reverse().map(([k, v]) => group(k).length
       ? `<p class="grp">${v} · ${group(k).length}</p><div class="people">${people(group(k))}</div>` : '').join('') : '<p class="muted">Personne pour l’instant.</p>'}
+    ${groupsHtml(l)}
     <h3>Entraînements de préparation</h3>
     ${l.trainings.length ? `<ul class="used">${l.trainings.map(t => `<li${t.cancelled ? ' class="cancelled"' : ''}><a href="#entrainement-${t.id}">${esc(t.title)}</a> — ${longDate(t.date)}, ${t.start_time}${t.cancelled ? ' (annulé)' : ''}</li>`).join('')}</ul>`
       : '<p class="muted">Aucun pour l’instant.</p>'}
@@ -653,42 +654,6 @@ async function renderLarp(id) {
   };
   send($('#cf'), `/larps/${id}/carpools`);
   send($('#gf'), `/larps/${id}/gear`);
-}
-
-async function larpForm(l) {
-  api('/tags').then(t => tagPool = t, () => {});
-  await loadPlaces();
-    ${groupsHtml(l)}
-  main.dataset.view = 'gn-form';
-  main.innerHTML = `<div class="wrap narrow">
-    <button type="button" class="back" data-go="${l ? 'gn-' + l.id : 'gn'}">← Retour sans enregistrer</button>
-    <h2 class="extitle">${l ? 'Modifier le GN' : 'Nouveau GN'}</h2>
-    <form id="lf2" novalidate>
-      <label>Nom<input name="name" required maxlength="120" value="${esc(l?.name)}"></label>
-      <div class="grid2"><label>Début<input type="date" name="start_date" required value="${esc(l?.start_date)}"></label>
-        <label>Fin<input type="date" name="end_date" required value="${esc(l?.end_date)}"></label></div>
-      ${placeField(l)}
-      ${tagsField('Mots-clés', l?.tags)}
-      <label>Site de l’organisation<input type="url" name="url" maxlength="300" value="${esc(l?.url)}" placeholder="https://…"></label>
-      <label>Description (titres #, listes -, **gras**)<textarea name="description" rows="8" maxlength="5000">${esc(l?.description)}</textarea></label>
-      <p class="err" id="lerr" role="alert"></p>
-      <div class="acts"><button class="btn">${l ? 'Enregistrer' : 'Créer le GN'}</button></div>
-    </form></div>`;
-  drawPlacePreview($('.placepick'));
-  $('#lf2').onsubmit = async e => {
-    e.preventDefault();
-    try {
-      const saved = await api(l ? '/larps/' + l.id : '/larps', { method: l ? 'PUT' : 'POST', body: { ...Object.fromEntries(new FormData(e.target)), lock_token: lock?.token } });
-      lock = null;   // libéré par le serveur
-      toast(l ? 'GN enregistré' : 'GN créé');
-      if (location.hash === '#gn-' + saved.id) await renderLarp(saved.id); else location.hash = 'gn-' + saved.id;
-    } catch (err) { $('#lerr').textContent = err.message; }
-  };
-}
-
-// ---------- historique ----------
-async function renderHistory() {
-  const rows = await api('/history' + (histType ? '?type=' + encodeURIComponent(histType) : ''));
   if (l.manage) bindGroupForms(l);
 }
 
@@ -769,8 +734,8 @@ function editGroup(gid) {
   f.gid.value = g.id; f.name.value = g.name; f.leader.value = g.leader || g.leader_name; f.description.value = g.description;
   $('#grpt').textContent = `Modifier « ${g.name} »`; f.querySelector('.btn').textContent = 'Enregistrer le groupe'; $('#grpx').hidden = false;
   f.scrollIntoView({ behavior: 'smooth', block: 'center' }); f.name.focus({ preventScroll: true });
-  main.dataset.view = 'historique';
-  main.innerHTML = `<div class="wrap"><div class="wk"><h2>Historique des modifications</h2></div>
+}
+
 // Glisser-déposer (souris) ; le menu de chaque personne reste la voie au clavier et au doigt.
 document.addEventListener('dragstart', e => {
   const p = e.target.closest?.('.gp[draggable]');
@@ -793,6 +758,41 @@ document.addEventListener('drop', async e => {
   try { await placeInGroup(JSON.parse(e.dataTransfer.getData('text/plain')), z.dataset.drop); } catch (err) { toast(err.message); }
 });
 
+async function larpForm(l) {
+  api('/tags').then(t => tagPool = t, () => {});
+  await loadPlaces();
+  main.dataset.view = 'gn-form';
+  main.innerHTML = `<div class="wrap narrow">
+    <button type="button" class="back" data-go="${l ? 'gn-' + l.id : 'gn'}">← Retour sans enregistrer</button>
+    <h2 class="extitle">${l ? 'Modifier le GN' : 'Nouveau GN'}</h2>
+    <form id="lf2" novalidate>
+      <label>Nom<input name="name" required maxlength="120" value="${esc(l?.name)}"></label>
+      <div class="grid2"><label>Début<input type="date" name="start_date" required value="${esc(l?.start_date)}"></label>
+        <label>Fin<input type="date" name="end_date" required value="${esc(l?.end_date)}"></label></div>
+      ${placeField(l)}
+      ${tagsField('Mots-clés', l?.tags)}
+      <label>Site de l’organisation<input type="url" name="url" maxlength="300" value="${esc(l?.url)}" placeholder="https://…"></label>
+      <label>Description (titres #, listes -, **gras**)<textarea name="description" rows="8" maxlength="5000">${esc(l?.description)}</textarea></label>
+      <p class="err" id="lerr" role="alert"></p>
+      <div class="acts"><button class="btn">${l ? 'Enregistrer' : 'Créer le GN'}</button></div>
+    </form></div>`;
+  drawPlacePreview($('.placepick'));
+  $('#lf2').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const saved = await api(l ? '/larps/' + l.id : '/larps', { method: l ? 'PUT' : 'POST', body: { ...Object.fromEntries(new FormData(e.target)), lock_token: lock?.token } });
+      lock = null;   // libéré par le serveur
+      toast(l ? 'GN enregistré' : 'GN créé');
+      if (location.hash === '#gn-' + saved.id) await renderLarp(saved.id); else location.hash = 'gn-' + saved.id;
+    } catch (err) { $('#lerr').textContent = err.message; }
+  };
+}
+
+// ---------- historique ----------
+async function renderHistory() {
+  const rows = await api('/history' + (histType ? '?type=' + encodeURIComponent(histType) : ''));
+  main.dataset.view = 'historique';
+  main.innerHTML = `<div class="wrap"><div class="wk"><h2>Historique des modifications</h2></div>
     <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['gn', 'GN'], ['arme', 'Armes'], ['lieu', 'Lieux']]
       .map(([v, l]) => `<option value="${v}" ${v === histType ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     ${rows.length ? `<div class="scroll"><table><thead><tr><th>Date</th><th>Auteur</th><th>Objet</th><th>Champ</th><th>Changement</th></tr></thead><tbody>
@@ -950,6 +950,17 @@ document.addEventListener('click', async e => {
       await api(`/carpools/${el.dataset.seat}/seat`, { method: 'POST', body: { going: !!el.dataset.going } });
       return await renderLarp(curLarp.id);
     }
+    if (el.dataset.gmode) {
+      await api(`/larps/${curLarp.id}/group-mode`, { method: 'PUT', body: { mode: el.dataset.gmode } });
+      toast('Mode des groupes enregistré'); return await renderLarp(curLarp.id);
+    }
+    if (el.dataset.gjoin !== undefined) { el.disabled = true; await placeInGroup({ user_id: me.id }, el.dataset.gjoin); return toast(el.dataset.gjoin ? 'Groupe rejoint' : 'Groupe quitté'); }
+    if (el.dataset.gedit) return editGroup(Number(el.dataset.gedit));
+    if (el.dataset.gdel) {
+      const g = curLarp.groups.find(x => x.id === Number(el.dataset.gdel));
+      if (!confirm(`Supprimer le groupe « ${g.name} » ? Ses membres repassent sans groupe, les personnes hors site sont retirées.`)) return;
+      await api(`/larps/${curLarp.id}/groups/${g.id}`, { method: 'DELETE', body: {} }); toast('Groupe supprimé'); return await renderLarp(curLarp.id);
+    }
     if (el.dataset.delcar) { await api('/carpools/' + el.dataset.delcar, { method: 'DELETE', body: {} }); toast('Covoiturage retiré'); return await renderLarp(curLarp.id); }
     if (el.dataset.delplace) {
       if (!confirm('Supprimer ce lieu ? Les évènements gardent son nom, sans le plan.')) return;
@@ -991,17 +1002,6 @@ document.addEventListener('submit', async e => {
     const p = places.find(x => x.name === f.name.value.trim());
     toast(p && p.address && p.lat == null ? 'Lieu enregistré, mais adresse introuvable sur le plan' : id ? 'Lieu enregistré' : 'Lieu ajouté');
     await renderMembers();
-    if (el.dataset.gmode) {
-      await api(`/larps/${curLarp.id}/group-mode`, { method: 'PUT', body: { mode: el.dataset.gmode } });
-      toast('Mode des groupes enregistré'); return await renderLarp(curLarp.id);
-    }
-    if (el.dataset.gjoin !== undefined) { el.disabled = true; await placeInGroup({ user_id: me.id }, el.dataset.gjoin); return toast(el.dataset.gjoin ? 'Groupe rejoint' : 'Groupe quitté'); }
-    if (el.dataset.gedit) return editGroup(Number(el.dataset.gedit));
-    if (el.dataset.gdel) {
-      const g = curLarp.groups.find(x => x.id === Number(el.dataset.gdel));
-      if (!confirm(`Supprimer le groupe « ${g.name} » ? Ses membres repassent sans groupe, les personnes hors site sont retirées.`)) return;
-      await api(`/larps/${curLarp.id}/groups/${g.id}`, { method: 'DELETE', body: {} }); toast('Groupe supprimé'); return await renderLarp(curLarp.id);
-    }
   } catch (err) { toast(err.message); }
 });
 
@@ -1055,6 +1055,11 @@ document.addEventListener('change', async e => {
     catch (err) { toast(err.message); }
     return renderMembers();
   }
+  if (e.target.classList.contains('gmove')) {
+    const d = e.target.dataset;
+    try { await placeInGroup(d.user ? { user_id: d.user } : { entry_id: Number(d.entry) }, e.target.value); } catch (err) { toast(err.message); }
+    return;
+  }
   if (e.target.id === 'htype') { histType = e.target.value; return renderHistory().catch(err => toast(err.message)); }
   const id = e.target.dataset.role;
   if (id) {
@@ -1091,8 +1096,3 @@ addEventListener('hashchange', route);
   try { me = await api('/me'); } catch { return renderLogin(); }
   route();
 })();
-  if (e.target.classList.contains('gmove')) {
-    const d = e.target.dataset;
-    try { await placeInGroup(d.user ? { user_id: d.user } : { entry_id: Number(d.entry) }, e.target.value); } catch (err) { toast(err.message); }
-    return;
-  }
