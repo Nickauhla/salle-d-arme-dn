@@ -145,6 +145,26 @@ export function diff(before, after, fields) {
     .map(f => [f, before?.[f] ?? null, after?.[f] ?? null]);
 }
 
+// ---------- niveaux et maîtrises ----------
+export const MASTERY_MIN_LEVEL = 3;
+
+export function cleanLevel(v) {
+  if (v === null || v === '' || v === undefined) return null;
+  const n = Number(v);
+  if (!(Number.isInteger(n) && n >= 1 && n <= 5)) throw new Invalid('Niveau entre 1 et 5.');
+  return n;
+}
+
+// Palier de maîtrise : 0 (aucune) à 3 (maître). Une maîtrise exige le niveau global 3.
+export function cleanTier(v, level) {
+  const n = Number(v);
+  if (!(Number.isInteger(n) && n >= 0 && n <= 3)) throw new Invalid('Palier de maîtrise invalide.');
+  if (n > 0 && !(level >= MASTERY_MIN_LEVEL)) throw new Invalid(`Les maîtrises d’arme se débloquent au niveau ${MASTERY_MIN_LEVEL}.`);
+  return n;
+}
+
+export const cleanComment = v => str(v, 500) || null;
+
 // ---------- dates (heure de Paris) ----------
 // Date du jour à Paris, décalée de offset jours : 'YYYY-MM-DD'.
 export function parisDate(offset = 0, now = new Date()) {

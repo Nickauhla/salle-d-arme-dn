@@ -3,7 +3,8 @@
 // SESSION_SECRET, ADMIN_IDS (ids Discord séparés par des virgules), DEV_LOGIN (=1 en local seulement).
 // Bot (facultatif, désactivé si absent) : DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, DISCORD_PUBLIC_KEY, CRON_SECRET.
 import { Invalid, ROLES, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
-  cleanExercise, cleanBlocks, blocksText, parisDate, frDate, verifyDiscord, discordMessage, sameString } from '../../src/lib.js';
+  cleanExercise, cleanBlocks, blocksText, parisDate, frDate, verifyDiscord, discordMessage, sameString,
+  cleanLevel, cleanTier, cleanComment } from '../../src/lib.js';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
@@ -131,17 +132,99 @@ async function devLogin(url, env) {
 // Dans un batch qui vient d'insérer un entraînement, NEW_ID le désigne (le batch D1 est une transaction).
 const NEW_ID = '(SELECT max(id) FROM trainings)';
 const txt = v => v == null ? null : String(v);
-const auditStmt = (env, actor, type, id, field, before, after) => id === NEW_ID
-  ? env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, ?, ${NEW_ID}, ?, ?, ?)`)
-    .bind(actor, type, field, txt(before), txt(after))
-  : env.DB.prepare('INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(actor, type, String(id), field, txt(before), txt(after));
+const auditStmt = (env, actor, type, id, field, before, after, comment = null) => id === NEW_ID
+  ? env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after, comment) VALUES (?, ?, ${NEW_ID}, ?, ?, ?, ?)`)
+    .bind(actor, type, field, txt(before), txt(after), comment)
+  : env.DB.prepare('INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after, comment) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(actor, type, String(id), field, txt(before), txt(after), comment);
 
 // ---------- utilisateurs ----------
 async function listUsers({ env, me }) {
   requireEdit(me);
-  const { results } = await env.DB.prepare('SELECT id, name, avatar, role FROM users ORDER BY name COLLATE NOCASE').all();
+  const { results } = await env.DB.prepare('SELECT id, name, avatar, role, level FROM users ORDER BY name COLLATE NOCASE').all();
   return json(results);
+}
+
+// ---------- profils, niveaux, maîtrises ----------
+async function getProfile({ env, me, params: [id] }) {
+  if (id !== me.id && !canEdit(me)) throw new Denied('Tu ne peux voir que ton propre profil.');
+  const u = await env.DB.prepare('SELECT id, name, avatar, role, level, created_at FROM users WHERE id = ?').bind(id).first();
+  if (!u) return fail(404, 'Membre introuvable.');
+  u.masteries = (await env.DB.prepare(
+    'SELECT w.id AS weapon_id, w.name, m.tier FROM user_masteries m JOIN weapons w ON w.id = m.weapon_id WHERE m.user_id = ? ORDER BY w.position, w.name')
+    .bind(id).all()).results;
+  u.history = (await env.DB.prepare(
+    `SELECT a.at, a.field, a.before, a.after, a.comment, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
+     WHERE a.object_type = 'profil' AND a.object_id = ? ORDER BY a.id DESC LIMIT 100`).bind(id).all()).results;
+  u.trainings = (await env.DB.prepare(
+    `SELECT t.id, t.title, t.date FROM registrations r JOIN trainings t ON t.id = r.training_id
+     WHERE r.user_id = ? AND t.cancelled = 0 ORDER BY t.date DESC LIMIT 20`).bind(id).all()).results;
+  return json(u);
+}
+
+const editTarget = async (env, me, id) => {
+  requireEdit(me);
+  if (id === me.id) throw new Denied('Un autre référent doit modifier ton niveau.');
+  const u = await env.DB.prepare('SELECT id, level FROM users WHERE id = ?').bind(id).first();
+  if (!u) throw new Invalid('Membre introuvable.');
+  return u;
+};
+
+async function setLevel({ env, me, body, params: [id] }) {
+  const u = await editTarget(env, me, id);
+  const level = cleanLevel(body?.level);
+  if (u.level !== level) await env.DB.batch([
+    env.DB.prepare('UPDATE users SET level = ? WHERE id = ?').bind(level, id),
+    auditStmt(env, me.id, 'profil', id, 'niveau', u.level, level, cleanComment(body?.comment)),
+  ]);
+  return json({ ok: true });
+}
+
+const TIER = ['aucune', 'initié', 'confirmé', 'maître'];
+async function setMastery({ env, me, body, params: [id, wid] }) {
+  const u = await editTarget(env, me, id);
+  const w = await env.DB.prepare('SELECT id, name FROM weapons WHERE id = ?').bind(wid).first();
+  if (!w) throw new Invalid('Arme inconnue.');
+  const tier = cleanTier(body?.tier, u.level);
+  const old = (await env.DB.prepare('SELECT tier FROM user_masteries WHERE user_id = ? AND weapon_id = ?').bind(id, wid).first())?.tier || 0;
+  if (old !== tier) await env.DB.batch([
+    tier ? env.DB.prepare(`INSERT INTO user_masteries (user_id, weapon_id, tier) VALUES (?, ?, ?)
+             ON CONFLICT(user_id, weapon_id) DO UPDATE SET tier = excluded.tier`).bind(id, wid, tier)
+      : env.DB.prepare('DELETE FROM user_masteries WHERE user_id = ? AND weapon_id = ?').bind(id, wid),
+    auditStmt(env, me.id, 'profil', id, `maîtrise ${w.name}`, TIER[old], TIER[tier], cleanComment(body?.comment)),
+  ]);
+  return json({ ok: true });
+}
+
+// ---------- armes (liste configurable) ----------
+async function listWeapons({ env }) {
+  return json((await env.DB.prepare('SELECT id, name FROM weapons ORDER BY position, name').all()).results);
+}
+
+async function addWeapon({ env, me, body }) {
+  requireEdit(me);
+  const name = String(body?.name ?? '').trim().slice(0, 60);
+  if (!name) throw new Invalid('Nom d’arme obligatoire.');
+  if (await env.DB.prepare('SELECT 1 FROM weapons WHERE name = ?').bind(name).first()) throw new Invalid('Cette arme existe déjà.');
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO weapons (name, position) VALUES (?, (SELECT coalesce(max(position), 0) + 1 FROM weapons))').bind(name),
+    env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'arme', (SELECT max(id) FROM weapons), 'création', NULL, ?)`).bind(me.id, name),
+  ]);
+  return listWeapons({ env });
+}
+
+async function renameWeapon({ env, me, body, params: [id] }) {
+  requireEdit(me);
+  const name = String(body?.name ?? '').trim().slice(0, 60);
+  if (!name) throw new Invalid('Nom d’arme obligatoire.');
+  const w = await env.DB.prepare('SELECT name FROM weapons WHERE id = ?').bind(id).first();
+  if (!w) return fail(404, 'Arme introuvable.');
+  if (await env.DB.prepare('SELECT 1 FROM weapons WHERE name = ? AND id <> ?').bind(name, id).first()) throw new Invalid('Cette arme existe déjà.');
+  if (w.name !== name) await env.DB.batch([
+    env.DB.prepare('UPDATE weapons SET name = ? WHERE id = ?').bind(name, id),
+    auditStmt(env, me.id, 'arme', id, 'nom', w.name, name),
+  ]);
+  return listWeapons({ env });
 }
 
 async function setRole({ env, me, body, params: [id] }) {
@@ -184,7 +267,7 @@ async function loadTraining(env, id) {
   const { results } = await env.DB.prepare('SELECT minutes, label, note, exercise_id FROM program_items WHERE training_id = ? ORDER BY position').bind(id).all();
   t.program = results;
   t.registrants = (await env.DB.prepare(
-    `SELECT u.id, u.name, u.avatar FROM registrations r JOIN users u ON u.id = r.user_id WHERE r.training_id = ? ORDER BY r.created_at, u.name`).bind(id).all()).results;
+    `SELECT u.id, u.name, u.avatar, u.level FROM registrations r JOIN users u ON u.id = r.user_id WHERE r.training_id = ? ORDER BY r.created_at, u.name`).bind(id).all()).results;
   await attachLeads(env, [t]);
   return t;
 }
@@ -541,7 +624,8 @@ async function history({ env, me, url }) {
     `SELECT a.at, a.object_type, a.object_id, a.field, a.before, a.after, u.name AS actor,
        CASE WHEN a.object_type = 'entraînement' THEN (SELECT title || ' · ' || date FROM trainings WHERE id = a.object_id)
             WHEN a.object_type = 'profil' THEN (SELECT name FROM users WHERE id = a.object_id)
-            WHEN a.object_type = 'exercice' THEN (SELECT title FROM exercises WHERE id = a.object_id) END AS label
+            WHEN a.object_type = 'exercice' THEN (SELECT title FROM exercises WHERE id = a.object_id)
+            WHEN a.object_type = 'arme' THEN (SELECT name FROM weapons WHERE id = a.object_id) END AS label, a.comment
      FROM audit_log a JOIN users u ON u.id = a.actor_id
      WHERE ?1 IS NULL OR a.object_type = ?1 ORDER BY a.id DESC LIMIT 300`).bind(type || null).all();
   return json(results);
@@ -551,6 +635,12 @@ const ROUTES = [
   ['GET', /^\/me$/, ({ me }) => json(me)],
   ['GET', /^\/users$/, listUsers],
   ['PUT', /^\/users\/([\w-]+)\/role$/, setRole],
+  ['GET', /^\/profiles\/([\w-]+)$/, getProfile],
+  ['PUT', /^\/users\/([\w-]+)\/level$/, setLevel],
+  ['PUT', /^\/users\/([\w-]+)\/masteries\/(\d+)$/, setMastery],
+  ['GET', /^\/weapons$/, listWeapons],
+  ['POST', /^\/weapons$/, addWeapon],
+  ['PUT', /^\/weapons\/(\d+)$/, renameWeapon],
   ['GET', /^\/trainings$/, listTrainings],
   ['POST', /^\/trainings$/, createTraining],
   ['GET', /^\/trainings\/(\d+)$/, getTraining],

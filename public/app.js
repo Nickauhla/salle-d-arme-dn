@@ -40,8 +40,9 @@ const change = (b, a) => `${b != null ? `<q>${esc(b)}</q> → ` : ''}<q>${esc(a 
 
 // ---------- navigation ----------
 function nav(h) {
-  const links = [['planning', 'Planning'], ['exercices', 'Exercices'], ...(canEdit() ? [['historique', 'Historique']] : []), ...(me.role === 'admin' ? [['membres', 'Membres']] : [])];
-  const on = h.startsWith('entrainement') ? 'planning' : h.startsWith('exercice') ? 'exercices' : h;
+  const links = [['planning', 'Planning'], ['exercices', 'Exercices'], ['profil', 'Mon profil'],
+    ...(canEdit() ? [['membres', 'Membres'], ['historique', 'Historique']] : [])];
+  const on = h.startsWith('entrainement') ? 'planning' : h.startsWith('exercice') ? 'exercices' : h.startsWith('membre-') ? 'membres' : h;
   $('#nav').innerHTML = links.map(([k, l]) => `<a href="#${k}" class="${k === on ? 'on' : ''}">${l}</a>`).join('')
     + `<span class="me">${avatar(me)}${esc(me.name)}<button class="btn alt small" id="logout">Déconnexion</button></span>`;
 }
@@ -52,7 +53,10 @@ async function route() {
   nav(h);
   try {
     if (h === 'historique' && canEdit()) { closeSheet(false); return await renderHistory(); }
-    if (h === 'membres' && me.role === 'admin') { closeSheet(false); return await renderMembers(); }
+    if (h === 'membres' && canEdit()) { closeSheet(false); return await renderMembers(); }
+    if (h === 'profil') { closeSheet(false); return await renderProfile(me.id); }
+    const mb = h.match(/^membre-([\w-]+)$/);
+    if (mb && canEdit()) { closeSheet(false); return await renderProfile(mb[1]); }
     if (h === 'exercices') { closeSheet(false); return await renderExercises(); }
     const ex = h.match(/^exercice-(\d+)$/);
     if (ex) { closeSheet(false); return await renderExercise(+ex[1]); }
@@ -145,7 +149,7 @@ async function showTraining(id) {
     <div class="people">${t.leads.length ? t.leads.map(l => `<span>${avatar(l)}${esc(l.name)}</span>`).join('') : '<span class="muted">À définir</span>'}</div>
     <h3>Inscrits · ${t.registrants.length}</h3>
     ${t.open ? `<div class="acts reg">${regButton(t, t.registered)}${t.registered ? '<span>Tu es inscrit.</span>' : ''}</div>` : ''}
-    <div class="people">${t.registrants.map(r => `<span>${avatar(r)}${esc(r.name)}</span>`).join('') || '<span class="muted">Personne pour l’instant.</span>'}</div>
+    <div class="people">${t.registrants.map(r => `<span>${avatar(r)}${esc(r.name)}${lvl(r.level)}</span>`).join('') || '<span class="muted">Personne pour l’instant.</span>'}</div>
     <h3>Programme${total ? ` · ${total} min` : ''}</h3>
     ${t.program.length ? `<ol class="prog">${t.program.map(p => `<li><span class="d">${p.minutes}′</span>
       <div>${p.exercise_id ? `<a href="#exercice-${p.exercise_id}">${esc(p.label)}</a>` : esc(p.label)}${p.note ? `<small>${esc(p.note)}</small>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">Programme pas encore défini.</p>'}
@@ -384,28 +388,90 @@ async function renderHistory() {
   const rows = await api('/history' + (histType ? '?type=' + encodeURIComponent(histType) : ''));
   main.dataset.view = 'historique';
   main.innerHTML = `<div class="wrap"><div class="wk"><h2>Historique des modifications</h2></div>
-    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils']]
+    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['arme', 'Armes']]
       .map(([v, l]) => `<option value="${v}" ${v === histType ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     ${rows.length ? `<div class="scroll"><table><thead><tr><th>Date</th><th>Auteur</th><th>Objet</th><th>Champ</th><th>Changement</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${when(r.at)}</td><td>${esc(r.actor)}</td>
         <td>${r.object_type === 'entraînement' ? `<a href="#entrainement-${esc(r.object_id)}">${esc(r.label || 'Entraînement ' + r.object_id)}</a>`
           : r.object_type === 'exercice' ? `<a href="#exercice-${esc(r.object_id)}">${esc(r.label || 'Exercice ' + r.object_id)}</a>` : esc(r.label || r.object_id)}</td>
-        <td>${esc(r.field)}</td><td class="chg">${change(r.before, r.after)}</td></tr>`).join('')}
+        <td>${esc(r.field)}</td><td class="chg">${change(r.before, r.after)}${r.comment ? `<br><i>${esc(r.comment)}</i>` : ''}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="empty">Aucune modification enregistrée.</p>'}</div>`;
 }
 
-// ---------- membres (admin) ----------
+// ---------- membres (référents) ----------
 const ROLE = { member: 'Membre', referent: 'Référent', admin: 'Administrateur' };
+const LEVEL = [
+  'Compréhension et maîtrise des règles de combat GN, communes à tous les équipements.',
+  'Sécurité et contrôle : frappes retenues, zones autorisées, gestion de la distance.',
+  'Combat autonome en mêlée. Débloque les maîtrises d’arme.',
+  'Confirmé : combat de groupe, formations, peut assister un référent.',
+  'Expert : peut encadrer un atelier.',
+];
+const TIER = ['Aucune', 'Initié', 'Confirmé', 'Maître'];
+const lvl = n => n ? `<span class="lvl" title="${esc(LEVEL[n - 1])}">N${n}</span>` : '';
+
 async function renderMembers() {
-  users = await api('/users');
+  const [list, weapons] = await Promise.all([api('/users'), api('/weapons')]);
+  users = list;
   main.dataset.view = 'membres';
   main.innerHTML = `<div class="wrap"><div class="wk"><h2>Membres</h2></div>
-    <p class="muted">Un compte est créé à la première connexion Discord. Les référents peuvent éditer le planning ; chaque changement de rôle est historisé.</p>
-    <div class="scroll"><table><thead><tr><th>Membre</th><th>Rôle</th></tr></thead><tbody>
-    ${users.map(u => `<tr><td><span class="people"><span>${avatar(u)}${esc(u.name)}</span></span></td>
-      <td><select data-role="${esc(u.id)}" aria-label="Rôle de ${esc(u.name)}" ${u.id === me.id ? 'disabled' : ''}>
-        ${Object.entries(ROLE).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td></tr>`).join('')}
-    </tbody></table></div></div>`;
+    <p class="muted">Un compte est créé à la première connexion Discord ou au premier clic sur un bouton du bot. Clique sur un membre pour gérer son niveau et ses maîtrises.</p>
+    <div class="scroll"><table><thead><tr><th>Membre</th><th>Niveau</th><th>Rôle</th></tr></thead><tbody>
+    ${users.map(u => `<tr><td><a class="people" href="#membre-${esc(u.id)}"><span>${avatar(u)}${esc(u.name)}</span></a></td>
+      <td>${u.level ? `Niveau ${u.level}` : '<span class="muted">Non évalué</span>'}</td>
+      <td>${me.role === 'admin' ? `<select data-role="${esc(u.id)}" aria-label="Rôle de ${esc(u.name)}" ${u.id === me.id ? 'disabled' : ''}>
+        ${Object.entries(ROLE).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ROLE[u.role]}</td></tr>`).join('')}
+    </tbody></table></div>
+    <h3>Armes</h3>
+    <p class="muted">Liste des armes pour lesquelles on attribue une maîtrise. Modifier un nom le change partout.</p>
+    <div class="weapons">${weapons.map(w => `<input data-weapon="${w.id}" value="${esc(w.name)}" aria-label="Nom de l’arme" maxlength="60">`).join('')}</div>
+    <form id="wf" class="row"><input name="name" placeholder="Nouvelle arme" maxlength="60" aria-label="Nouvelle arme" style="max-width:260px"><button class="btn small">Ajouter</button></form>
+  </div>`;
+  $('#wf').onsubmit = async e => {
+    e.preventDefault();
+    try { await api('/weapons', { method: 'POST', body: { name: e.target.name.value } }); toast('Arme ajoutée'); await renderMembers(); }
+    catch (err) { toast(err.message); }
+  };
+}
+
+// ---------- profil ----------
+async function renderProfile(id) {
+  const [u, weapons] = await Promise.all([api('/profiles/' + encodeURIComponent(id)), api('/weapons')]);
+  const own = u.id === me.id, edit = canEdit() && !own;
+  const tierOf = wid => u.masteries.find(m => m.weapon_id === wid)?.tier || 0;
+  const unlocked = u.level >= 3;
+  main.dataset.view = 'profil';
+  main.innerHTML = `<div class="wrap narrow">
+    ${own ? '' : '<a href="#membres" class="back">← Tous les membres</a>'}
+    <div class="seal"><b>${u.level || '–'}</b><div><h2 class="extitle">${esc(u.name)}</h2>
+      ${u.level ? `Niveau ${u.level} · ${esc(LEVEL[u.level - 1])}` : 'Niveau pas encore évalué par un référent.'}</div></div>
+    ${edit ? `<form id="lf" class="lvform"><label>Niveau<select name="level"><option value="">Non évalué</option>
+        ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${u.level === n ? 'selected' : ''}>Niveau ${n}</option>`).join('')}</select></label>
+      <label>Commentaire (facultatif)<input name="comment" maxlength="500" placeholder="Ex. validé lors de l’entraînement du 5 janvier"></label>
+      <button class="btn">Enregistrer le niveau</button></form>` : ''}
+    <h3>Maîtrises d’arme</h3>
+    ${unlocked ? `<div class="masteries">${weapons.map(w => {
+        const t = tierOf(w.id);
+        return `<div class="ms"><span>${esc(w.name)}</span>${edit
+          ? `<select data-mastery="${w.id}" aria-label="Maîtrise ${esc(w.name)}">${TIER.map((l, i) => `<option value="${i}" ${t === i ? 'selected' : ''}>${l}</option>`).join('')}</select>`
+          : `<span class="pips" title="${TIER[t]}">${[1, 2, 3].map(i => `<i class="${i <= t ? 'f' : ''}"></i>`).join('')}<small>${TIER[t]}</small></span>`}</div>`;
+      }).join('')}</div>${edit ? '<p class="muted">Un commentaire saisi ci-dessus accompagne aussi le prochain changement de maîtrise.</p>' : ''}`
+      : '<p class="muted">Les maîtrises d’arme se débloquent au niveau 3.</p>'}
+    <h3>Entraînements suivis</h3>
+    ${u.trainings.length ? `<ul class="used">${u.trainings.map(t => `<li><a href="#entrainement-${t.id}">${esc(t.title)}</a> — ${longDate(t.date)}</li>`).join('')}</ul>`
+      : '<p class="muted">Aucune inscription pour l’instant.</p>'}
+    <h3>Historique du profil</h3>
+    <div class="hist">${u.history.map(h => `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}${h.comment ? ` — <i>${esc(h.comment)}</i>` : ''}</div>`).join('')
+      || 'Aucun changement pour l’instant.'}</div>
+  </div>`;
+  const lf = $('#lf');
+  if (lf) lf.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api(`/users/${encodeURIComponent(id)}/level`, { method: 'PUT', body: { level: lf.level.value, comment: lf.comment.value } });
+      toast('Niveau enregistré'); await renderProfile(id);
+    } catch (err) { toast(err.message); }
+  };
 }
 
 // ---------- évènements ----------
@@ -488,6 +554,19 @@ document.addEventListener('input', e => {
 
 document.addEventListener('change', async e => {
   if (e.target.id === 'imgfile' && e.target.files[0]) { await uploadImage(e.target.files[0]); e.target.value = ''; return; }
+  if (e.target.dataset.mastery) {
+    const id = location.hash.replace('#membre-', '');
+    try {
+      await api(`/users/${encodeURIComponent(id)}/masteries/${e.target.dataset.mastery}`, { method: 'PUT', body: { tier: Number(e.target.value), comment: $('#lf')?.comment.value } });
+      toast('Maîtrise enregistrée');
+    } catch (err) { toast(err.message); }
+    return renderProfile(id);
+  }
+  if (e.target.dataset.weapon) {
+    try { await api('/weapons/' + e.target.dataset.weapon, { method: 'PUT', body: { name: e.target.value } }); toast('Arme renommée'); }
+    catch (err) { toast(err.message); }
+    return renderMembers();
+  }
   if (e.target.id === 'htype') { histType = e.target.value; return renderHistory().catch(err => toast(err.message)); }
   const id = e.target.dataset.role;
   if (id) {

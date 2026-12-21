@@ -142,5 +142,22 @@ figure img{display:block;max-width:100%;height:auto;border:1px solid var(--line)
 .thumb{max-width:240px;max-height:160px;border:1px solid var(--line);border-radius:4px;object-fit:contain;background:var(--paper)}
 #bl+.row{margin-top:10px}
 
+/* profils et niveaux */
+.seal{display:flex;align-items:center;gap:20px;margin:8px 0 16px;color:var(--mute)}
+.seal>b{width:84px;height:84px;border-radius:50%;background:var(--red);color:#fff;display:grid;place-items:center;font:700 40px var(--title);box-shadow:inset 0 0 0 4px #fff3,0 2px 0 #6e1d14;flex:none}
+.seal .extitle{margin:0 0 4px;color:var(--ink)}
+.lvform{display:grid;grid-template-columns:180px minmax(0,1fr) auto;gap:12px;align-items:end;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:14px}
+@media(max-width:640px){.lvform{grid-template-columns:minmax(0,1fr)}}
+.masteries{display:grid;gap:0}
+.ms{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.ms select{width:180px}
+.pips{display:flex;gap:5px;align-items:center}
+.pips i{width:12px;height:12px;transform:rotate(45deg);border:1.5px solid var(--gold)}
+.pips i.f{background:var(--gold)}
+.pips small{margin-left:8px;color:var(--mute);font-size:14px;min-width:70px}
+.lvl{font-size:12px;font-weight:700;color:var(--red);margin-left:4px}
+a.people{text-decoration:none;color:inherit}
+.weapons{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px;margin-bottom:10px}
+
 .toast{position:fixed;left:50%;bottom:20px;transform:translate(-50%,120px);background:var(--ink);color:#fff;padding:12px 20px;border-radius:6px;transition:transform .2s;z-index:30}
 .toast.on{transform:translate(-50%,0)}
