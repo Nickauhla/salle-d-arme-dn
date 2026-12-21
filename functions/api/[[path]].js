@@ -4,7 +4,7 @@
 // Bot (facultatif, désactivé si absent) : DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, DISCORD_PUBLIC_KEY, CRON_SECRET.
 import { Invalid, ROLES, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
   cleanExercise, cleanBlocks, blocksText, parisDate, frDate, verifyDiscord, discordMessage, sameString,
-  cleanLevel, cleanTier, cleanComment } from '../../src/lib.js';
+  cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, LARP_STATUS } from '../../src/lib.js';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
@@ -15,8 +15,8 @@ const getCookie = (req, name) =>
   (req.headers.get('cookie') || '').split(/;\s*/).find(c => c.startsWith(name + '='))?.slice(name.length + 1);
 const cookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 
-const FIELDS = ['title', 'theme', 'date', 'start_time', 'end_time', 'place', 'level', 'gear', 'cancelled'];
-const LABEL = { title: 'titre', theme: 'thématique', date: 'date', start_time: 'début', end_time: 'fin', place: 'lieu', level: 'niveau visé', gear: 'matériel', cancelled: 'annulé' };
+const FIELDS = ['title', 'theme', 'date', 'start_time', 'end_time', 'place', 'level', 'gear', 'cancelled', 'larp_id'];
+const LABEL = { title: 'titre', theme: 'thématique', date: 'date', start_time: 'début', end_time: 'fin', place: 'lieu', level: 'niveau visé', gear: 'matériel', cancelled: 'annulé', larp_id: 'GN lié' };
 
 export async function onRequest({ request, env, waitUntil }) {
   const url = new URL(request.url);
@@ -255,14 +255,15 @@ async function listTrainings({ env, me, url }) {
   const from = url.searchParams.get('from'), to = url.searchParams.get('to');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(to || '')) throw new Invalid('Paramètres from et to attendus (AAAA-MM-JJ).');
   const { results } = await env.DB.prepare(
-    `SELECT t.*, (SELECT count(*) FROM registrations r WHERE r.training_id = t.id) AS reg_count,
+    `SELECT t.*, (SELECT name FROM larps WHERE id = t.larp_id) AS larp_name,
+       (SELECT count(*) FROM registrations r WHERE r.training_id = t.id) AS reg_count,
        EXISTS (SELECT 1 FROM registrations r WHERE r.training_id = t.id AND r.user_id = ?) AS registered
      FROM trainings t WHERE t.date BETWEEN ? AND ? ORDER BY t.date, t.start_time, t.title`).bind(me.id, from, to).all();
   return json(await attachLeads(env, results));
 }
 
 async function loadTraining(env, id) {
-  const t = await env.DB.prepare('SELECT * FROM trainings WHERE id = ?').bind(id).first();
+  const t = await env.DB.prepare('SELECT t.*, (SELECT name FROM larps WHERE id = t.larp_id) AS larp_name FROM trainings t WHERE t.id = ?').bind(id).first();
   if (!t) return null;
   const { results } = await env.DB.prepare('SELECT minutes, label, note, exercise_id FROM program_items WHERE training_id = ? ORDER BY position').bind(id).all();
   t.program = results;
@@ -312,9 +313,9 @@ const programStmt = (env, trainingSql, p, i, id) =>
 
 function insertTrainingStmts(env, me, t, program, leads, seriesSql = null) {
   const st = [
-    env.DB.prepare(`INSERT INTO trainings (title, theme, date, start_time, end_time, place, level, gear, series_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${seriesSql || 'NULL'})`)
-      .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear),
+    env.DB.prepare(`INSERT INTO trainings (title, theme, date, start_time, end_time, place, level, gear, larp_id, series_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${seriesSql || 'NULL'})`)
+      .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.larp_id),
     ...leads.map(l => env.DB.prepare(`INSERT INTO training_leads (training_id, user_id) VALUES (${NEW_ID}, ?)`).bind(l.id)),
     ...program.map((p, i) => programStmt(env, NEW_ID, p, i)),
     auditStmt(env, me.id, 'entraînement', NEW_ID, 'création', null, `${t.title} · ${t.date} ${t.start_time}–${t.end_time}${seriesSql ? ' (série)' : ''}`),
@@ -326,6 +327,7 @@ async function createTraining({ env, me, body, url, bg }) {
   requireEdit(me);
   const t = cleanTraining(body), program = cleanProgram(body.program), leads = await validLeads(env, body.leads);
   await checkExercises(env, program);
+  await checkLarp(env, t.larp_id);
   // Le batch D1 est une transaction : max(id) y désigne l'entraînement inséré juste avant.
   await env.DB.batch(insertTrainingStmts(env, me, t, program, leads));
   const { id } = await env.DB.prepare('SELECT max(id) AS id FROM trainings').first();
@@ -340,6 +342,7 @@ async function createSeries({ env, me, body, url, bg }) {
   const base = cleanTraining({ ...body, date: dates[0] });
   const program = cleanProgram(body.program), leads = await validLeads(env, body.leads);
   await checkExercises(env, program);
+  await checkLarp(env, base.larp_id);
   const st = [env.DB.prepare('INSERT INTO training_series (weekday, start_date, end_date, created_by) VALUES (?, ?, ?, ?)')
     .bind(Number(body.weekday), body.from, body.to, me.id)];
   for (const date of dates) st.push(...insertTrainingStmts(env, me, { ...base, date }, program, leads, '(SELECT max(id) FROM training_series)'));
@@ -355,9 +358,12 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
   const t = { ...cleanTraining(body), cancelled: body.cancelled ? 1 : 0 };
   const program = cleanProgram(body.program), leads = await validLeads(env, body.leads);
   await checkExercises(env, program, old.program);
+  await checkLarp(env, t.larp_id);
 
   const st = [], log = (field, before, after) => st.push(auditStmt(env, me.id, 'entraînement', id, field, before, after));
-  for (const [f, b, a] of diff(old, t, FIELDS)) log(LABEL[f], f === 'cancelled' ? (b ? 'oui' : 'non') : b, f === 'cancelled' ? (a ? 'oui' : 'non') : a);
+  const shown = async (f, v) => f === 'cancelled' ? (v ? 'oui' : 'non')
+    : f === 'larp_id' ? (v ? (await env.DB.prepare('SELECT name FROM larps WHERE id = ?').bind(v).first())?.name : null) : v;
+  for (const [f, b, a] of diff(old, t, FIELDS)) log(LABEL[f], await shown(f, b), await shown(f, a));
   const oldLeads = names(old.leads), newLeads = names(leads);
   if (oldLeads !== newLeads) {
     log('référents', oldLeads, newLeads);
@@ -371,8 +377,8 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
       ...program.map((p, i) => programStmt(env, '?', p, i, id)));
   }
   if (st.length) {
-    st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ? WHERE id = ?`)
-      .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.cancelled, id));
+    st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ?, larp_id = ? WHERE id = ?`)
+      .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.cancelled, t.larp_id, id));
     await env.DB.batch(st);
     bg(syncTraining(env, url.origin, id).then(() => publishPending(env, url.origin)));
     if (t.cancelled && !old.cancelled && old.registrants.length) bg(notifyCancel(env, old));
@@ -616,6 +622,144 @@ async function setExerciseStatus({ env, me, body, params: [id] }) {
   return json({ ok: true });
 }
 
+// ---------- GN ----------
+const LARP_FIELDS = ['name', 'start_date', 'end_date', 'place', 'url', 'description'];
+const LARP_LABEL = { name: 'nom', start_date: 'début', end_date: 'fin', place: 'lieu', url: 'lien', description: 'description' };
+const LARP_STATUS_LABEL = { interested: 'intéressé', registered: 'inscrit auprès de l’orga', confirmed: 'confirmé' };
+
+async function checkLarp(env, id) {
+  if (id && !(await env.DB.prepare('SELECT 1 FROM larps WHERE id = ?').bind(id).first())) throw new Invalid('GN inconnu.');
+}
+
+async function listLarps({ env, me }) {
+  const { results } = await env.DB.prepare(
+    `SELECT l.id, l.name, l.start_date, l.end_date, l.place,
+       (SELECT count(*) FROM larp_participants p WHERE p.larp_id = l.id) AS participants,
+       (SELECT count(*) FROM larp_participants p WHERE p.larp_id = l.id AND p.status = 'confirmed') AS confirmed,
+       (SELECT status FROM larp_participants p WHERE p.larp_id = l.id AND p.user_id = ?) AS my_status,
+       (SELECT count(*) FROM trainings t WHERE t.larp_id = l.id AND t.cancelled = 0) AS trainings
+     FROM larps l ORDER BY l.start_date`).bind(me.id).all();
+  return json(results);
+}
+
+async function loadLarp(env, id) {
+  const l = await env.DB.prepare('SELECT * FROM larps WHERE id = ?').bind(id).first();
+  if (!l) return null;
+  const all = sql => env.DB.prepare(sql).bind(id).all().then(r => r.results);
+  l.participants = await all(`SELECT u.id, u.name, u.avatar, u.level, p.status FROM larp_participants p JOIN users u ON u.id = p.user_id
+    WHERE p.larp_id = ? ORDER BY u.name COLLATE NOCASE`);
+  l.trainings = await all('SELECT id, title, date, start_time, end_time, cancelled FROM trainings WHERE larp_id = ? ORDER BY date, start_time');
+  l.carpools = await all(`SELECT c.id, c.from_city, c.seats, c.note, c.driver_id, u.name AS driver FROM carpools c JOIN users u ON u.id = c.driver_id
+    WHERE c.larp_id = ? ORDER BY c.created_at`);
+  const passengers = await all(`SELECT cp.carpool_id, u.id, u.name FROM carpool_passengers cp JOIN carpools c ON c.id = cp.carpool_id
+    JOIN users u ON u.id = cp.user_id WHERE c.larp_id = ?`);
+  for (const c of l.carpools) c.passengers = passengers.filter(p => p.carpool_id === c.id).map(({ carpool_id, ...p }) => p);
+  l.gear = await all(`SELECT g.id, g.kind, g.description, g.user_id, u.name FROM gear_offers g JOIN users u ON u.id = g.user_id
+    WHERE g.larp_id = ? ORDER BY g.created_at`);
+  return l;
+}
+
+async function getLarp({ env, me, params: [id] }) {
+  const l = await loadLarp(env, id);
+  if (!l) return fail(404, 'GN introuvable.');
+  l.my_status = l.participants.find(p => p.id === me.id)?.status || null;
+  if (canEdit(me)) l.history = (await env.DB.prepare(
+    `SELECT a.at, a.field, a.before, a.after, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
+     WHERE a.object_type = 'gn' AND a.object_id = ? ORDER BY a.id DESC LIMIT 100`).bind(String(id)).all()).results;
+  return json(l);
+}
+
+async function createLarp({ env, me, body }) {
+  requireEdit(me);
+  const l = cleanLarp(body);
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO larps (name, start_date, end_date, place, url, description, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, me.id),
+    env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'gn', (SELECT max(id) FROM larps), 'création', NULL, ?)`)
+      .bind(me.id, `${l.name} · ${l.start_date}`),
+  ]);
+  const { id } = await env.DB.prepare('SELECT max(id) AS id FROM larps').first();
+  return json(await loadLarp(env, id), 201);
+}
+
+async function updateLarp({ env, me, body, params: [id] }) {
+  requireEdit(me);
+  const old = await env.DB.prepare('SELECT * FROM larps WHERE id = ?').bind(id).first();
+  if (!old) return fail(404, 'GN introuvable.');
+  const l = cleanLarp(body);
+  const st = diff(old, l, LARP_FIELDS).map(([f, b, a]) => auditStmt(env, me.id, 'gn', id, LARP_LABEL[f],
+    f === 'description' ? `${String(b).length} caractères` : b, f === 'description' ? `${a.length} caractères` : a));
+  if (st.length) await env.DB.batch([
+    env.DB.prepare('UPDATE larps SET name = ?, start_date = ?, end_date = ?, place = ?, url = ?, description = ? WHERE id = ?')
+      .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, id), ...st]);
+  return json(await loadLarp(env, id));
+}
+
+async function setParticipation({ env, me, body, params: [id] }) {
+  const status = body?.status || null;
+  if (status && !LARP_STATUS.includes(status)) throw new Invalid('Statut inconnu.');
+  await checkLarp(env, Number(id));
+  const old = (await env.DB.prepare('SELECT status FROM larp_participants WHERE larp_id = ? AND user_id = ?').bind(id, me.id).first())?.status || null;
+  if (old !== status) await env.DB.batch([
+    status ? env.DB.prepare(`INSERT INTO larp_participants (larp_id, user_id, status) VALUES (?, ?, ?)
+               ON CONFLICT(larp_id, user_id) DO UPDATE SET status = excluded.status, updated_at = datetime('now')`).bind(id, me.id, status)
+      : env.DB.prepare('DELETE FROM larp_participants WHERE larp_id = ? AND user_id = ?').bind(id, me.id),
+    auditStmt(env, me.id, 'gn', id, `participation de ${me.name}`, LARP_STATUS_LABEL[old] || 'non', LARP_STATUS_LABEL[status] || 'non'),
+  ]);
+  return json(await loadLarp(env, id));
+}
+
+// Covoiturage et matériel : chacun gère ses propres annonces ; un référent peut retirer n'importe laquelle.
+async function addCarpool({ env, me, body, params: [id] }) {
+  await checkLarp(env, Number(id));
+  const c = cleanCarpool(body);
+  await env.DB.prepare('INSERT INTO carpools (larp_id, driver_id, from_city, seats, note) VALUES (?, ?, ?, ?, ?)')
+    .bind(id, me.id, c.from_city, c.seats, c.note).run();
+  return json(await loadLarp(env, id), 201);
+}
+
+async function deleteCarpool({ env, me, params: [cid] }) {
+  const c = await env.DB.prepare('SELECT larp_id, driver_id FROM carpools WHERE id = ?').bind(cid).first();
+  if (!c) return fail(404, 'Covoiturage introuvable.');
+  if (c.driver_id !== me.id && !canEdit(me)) throw new Denied('Seul le conducteur peut retirer ce covoiturage.');
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM carpool_passengers WHERE carpool_id = ?').bind(cid),
+    env.DB.prepare('DELETE FROM carpools WHERE id = ?').bind(cid),
+  ]);
+  return json(await loadLarp(env, c.larp_id));
+}
+
+async function setSeat({ env, me, body, params: [cid] }) {
+  const c = await env.DB.prepare(
+    'SELECT c.larp_id, c.driver_id, c.seats, (SELECT count(*) FROM carpool_passengers p WHERE p.carpool_id = c.id) AS taken FROM carpools c WHERE c.id = ?')
+    .bind(cid).first();
+  if (!c) return fail(404, 'Covoiturage introuvable.');
+  if (c.driver_id === me.id) throw new Invalid('Tu conduis déjà cette voiture.');
+  const inside = await env.DB.prepare('SELECT 1 FROM carpool_passengers WHERE carpool_id = ? AND user_id = ?').bind(cid, me.id).first();
+  if (body?.going && !inside) {
+    if (c.taken >= c.seats) throw new Invalid('Plus de place dans cette voiture.');
+    await env.DB.prepare('INSERT INTO carpool_passengers (carpool_id, user_id) VALUES (?, ?)').bind(cid, me.id).run();
+  } else if (!body?.going && inside) {
+    await env.DB.prepare('DELETE FROM carpool_passengers WHERE carpool_id = ? AND user_id = ?').bind(cid, me.id).run();
+  }
+  return json(await loadLarp(env, c.larp_id));
+}
+
+async function addGear({ env, me, body, params: [id] }) {
+  await checkLarp(env, Number(id));
+  const g = cleanGear(body);
+  await env.DB.prepare('INSERT INTO gear_offers (larp_id, user_id, kind, description) VALUES (?, ?, ?, ?)').bind(id, me.id, g.kind, g.description).run();
+  return json(await loadLarp(env, id), 201);
+}
+
+async function deleteGear({ env, me, params: [gid] }) {
+  const g = await env.DB.prepare('SELECT larp_id, user_id FROM gear_offers WHERE id = ?').bind(gid).first();
+  if (!g) return fail(404, 'Annonce introuvable.');
+  if (g.user_id !== me.id && !canEdit(me)) throw new Denied('Seul son auteur peut retirer cette annonce.');
+  await env.DB.prepare('DELETE FROM gear_offers WHERE id = ?').bind(gid).run();
+  return json(await loadLarp(env, g.larp_id));
+}
+
 // ---------- journal global ----------
 async function history({ env, me, url }) {
   requireEdit(me);
@@ -625,7 +769,8 @@ async function history({ env, me, url }) {
        CASE WHEN a.object_type = 'entraînement' THEN (SELECT title || ' · ' || date FROM trainings WHERE id = a.object_id)
             WHEN a.object_type = 'profil' THEN (SELECT name FROM users WHERE id = a.object_id)
             WHEN a.object_type = 'exercice' THEN (SELECT title FROM exercises WHERE id = a.object_id)
-            WHEN a.object_type = 'arme' THEN (SELECT name FROM weapons WHERE id = a.object_id) END AS label, a.comment
+            WHEN a.object_type = 'arme' THEN (SELECT name FROM weapons WHERE id = a.object_id)
+            WHEN a.object_type = 'gn' THEN (SELECT name FROM larps WHERE id = a.object_id) END AS label, a.comment
      FROM audit_log a JOIN users u ON u.id = a.actor_id
      WHERE ?1 IS NULL OR a.object_type = ?1 ORDER BY a.id DESC LIMIT 300`).bind(type || null).all();
   return json(results);
@@ -638,6 +783,16 @@ const ROUTES = [
   ['GET', /^\/profiles\/([\w-]+)$/, getProfile],
   ['PUT', /^\/users\/([\w-]+)\/level$/, setLevel],
   ['PUT', /^\/users\/([\w-]+)\/masteries\/(\d+)$/, setMastery],
+  ['GET', /^\/larps$/, listLarps],
+  ['POST', /^\/larps$/, createLarp],
+  ['GET', /^\/larps\/(\d+)$/, getLarp],
+  ['PUT', /^\/larps\/(\d+)$/, updateLarp],
+  ['PUT', /^\/larps\/(\d+)\/participation$/, setParticipation],
+  ['POST', /^\/larps\/(\d+)\/carpools$/, addCarpool],
+  ['DELETE', /^\/carpools\/(\d+)$/, deleteCarpool],
+  ['POST', /^\/carpools\/(\d+)\/seat$/, setSeat],
+  ['POST', /^\/larps\/(\d+)\/gear$/, addGear],
+  ['DELETE', /^\/gear\/(\d+)$/, deleteGear],
   ['GET', /^\/weapons$/, listWeapons],
   ['POST', /^\/weapons$/, addWeapon],
   ['PUT', /^\/weapons\/(\d+)$/, renameWeapon],

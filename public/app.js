@@ -1,11 +1,12 @@
 // La Salle d'Armes — front sans framework.
-// Vues : #planning, #entrainement-<id>, #exercices, #exercice-<id>, #historique, #membres.
+// Vues : #planning, #entrainement-<id>, #exercices, #exercice-<id>, #gn, #gn-<id>, #profil, #membres, #membre-<id>, #historique.
 import { md, esc } from './md.js';
 const $ = s => document.querySelector(s);
 const main = $('#main'), sheet = $('#sheet');
 
 let me = null, users = null, cur = null, prog = [], histType = '';
 let exercises = null, exFilter = { q: '', w: '', l: '' }, curEx = null, blocks = [];
+let larps = [], curLarp = null;
 
 // ---------- dates (heure locale) ----------
 const DAY = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
@@ -16,6 +17,11 @@ const parse = s => { const [y, m, d] = s.split('-').map(Number); return new Date
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 const monday = d => addDays(new Date(d.getFullYear(), d.getMonth(), d.getDate()), -((d.getDay() + 6) % 7));
 const longDate = s => { const d = parse(s); return `${DAY[(d.getDay() + 6) % 7]} ${d.getDate()} ${MONTH[d.getMonth()]}`; };
+function dateRange(a, b) {
+  const x = parse(a), y = parse(b), ym = d => `${MONTH[d.getMonth()]} ${d.getFullYear()}`;
+  if (a === b) return `${x.getDate()} ${ym(x)}`;
+  return ym(x) === ym(y) ? `${x.getDate()}–${y.getDate()} ${ym(y)}` : `${x.getDate()} ${MONTH[x.getMonth()]} – ${y.getDate()} ${ym(y)}`;
+}
 const when = at => new Date(at.replace(' ', 'T') + 'Z').toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
 let weekStart = monday(new Date());
 
@@ -40,9 +46,10 @@ const change = (b, a) => `${b != null ? `<q>${esc(b)}</q> → ` : ''}<q>${esc(a 
 
 // ---------- navigation ----------
 function nav(h) {
-  const links = [['planning', 'Planning'], ['exercices', 'Exercices'], ['profil', 'Mon profil'],
+  const links = [['planning', 'Planning'], ['exercices', 'Exercices'], ['gn', 'GN'], ['profil', 'Mon profil'],
     ...(canEdit() ? [['membres', 'Membres'], ['historique', 'Historique']] : [])];
-  const on = h.startsWith('entrainement') ? 'planning' : h.startsWith('exercice') ? 'exercices' : h.startsWith('membre-') ? 'membres' : h;
+  const on = h.startsWith('entrainement') ? 'planning' : h.startsWith('exercice') ? 'exercices' : h.startsWith('membre-') ? 'membres'
+    : h.startsWith('gn') ? 'gn' : h;
   $('#nav').innerHTML = links.map(([k, l]) => `<a href="#${k}" class="${k === on ? 'on' : ''}">${l}</a>`).join('')
     + `<span class="me">${avatar(me)}${esc(me.name)}<button class="btn alt small" id="logout">Déconnexion</button></span>`;
 }
@@ -55,6 +62,9 @@ async function route() {
     if (h === 'historique' && canEdit()) { closeSheet(false); return await renderHistory(); }
     if (h === 'membres' && canEdit()) { closeSheet(false); return await renderMembers(); }
     if (h === 'profil') { closeSheet(false); return await renderProfile(me.id); }
+    if (h === 'gn') { closeSheet(false); return await renderLarps(); }
+    const gn = h.match(/^gn-(\d+)$/);
+    if (gn) { closeSheet(false); return await renderLarp(+gn[1]); }
     const mb = h.match(/^membre-([\w-]+)$/);
     if (mb && canEdit()) { closeSheet(false); return await renderProfile(mb[1]); }
     if (h === 'exercices') { closeSheet(false); return await renderExercises(); }
@@ -88,7 +98,7 @@ function card(t, all) {
       <div class="tm">${esc(t.start_time)} – ${esc(t.end_time)}${t.place ? ' · ' + esc(t.place) : ''}</div>
       <h3>${esc(t.title)}</h3>${t.cancelled ? '<span class="tagc">Annulé</span>' : ''}
       ${sub ? `<div class="th">${sub}</div>` : ''}
-      <div class="meta">${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : 'Référent à définir'}</div></button>
+      <div class="meta">${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : 'Référent à définir'}${t.larp_name ? ` · prépa ${esc(t.larp_name)}` : ''}</div></button>
     <div class="entfoot"><span>${n ? `${n} inscrit${n > 1 ? 's' : ''}` : 'Aucun inscrit'}${t.registered ? ' · <b>dont toi</b>' : ''}</span>
       ${regButton(t, t.registered)}</div></div>`;
 }
@@ -142,7 +152,8 @@ async function showTraining(id) {
     ${kicker ? `<div class="kicker">${kicker}</div>` : ''}
     <h2 id="sheet-title">${esc(t.title)}${t.cancelled ? ' <span class="tagc">Annulé</span>' : ''}</h2>
     <div class="facts"><span><b>${longDate(t.date)}</b>, ${esc(t.start_time)} – ${esc(t.end_time)}</span>
-      ${t.place ? `<span>${esc(t.place)}</span>` : ''}${t.series_id ? '<span>Séance d’une série</span>' : ''}</div>
+      ${t.place ? `<span>${esc(t.place)}</span>` : ''}${t.series_id ? '<span>Séance d’une série</span>' : ''}
+      ${t.larp_id ? `<span>Préparation de <a href="#gn-${t.larp_id}">${esc(t.larp_name)}</a></span>` : ''}</div>
     ${canEdit() ? `<div class="acts"><button class="btn" id="edit">Modifier</button>
       <button class="btn warn" id="toggle-cancel">${t.cancelled ? 'Rétablir la séance' : 'Annuler la séance'}</button></div>` : ''}
     <h3>Référents</h3>
@@ -163,7 +174,8 @@ const payload = (t, extra = {}) => ({ ...t, leads: t.leads.map(l => l.id), ...ex
 // ---------- formulaire entraînement / série ----------
 async function editForm(t, series = false) {
   users ??= await api('/users');
-  exercises = await api('/exercises');
+  [exercises, larps] = await Promise.all([api('/exercises'), api('/larps')]);
+  const larpOptions = larps.filter(l => l.end_date >= iso(new Date()) || l.id === t?.larp_id);
   const leads = users.filter(u => u.role !== 'member'), sel = new Set((t?.leads || []).map(l => l.id));
   const defDate = iso(weekStart) <= iso(new Date()) && iso(new Date()) <= iso(addDays(weekStart, 6)) ? iso(new Date()) : iso(weekStart);
   openSheet(`<button class="icon x" data-close aria-label="Fermer">×</button>
@@ -183,6 +195,8 @@ async function editForm(t, series = false) {
           ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${t?.level === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       </div>
       <label>Lieu<input name="place" maxlength="160" value="${esc(t?.place)}"></label>
+      <label>Préparation d’un GN<select name="larp_id"><option value="">Aucun</option>
+        ${larpOptions.map(l => `<option value="${l.id}" ${l.id === t?.larp_id ? 'selected' : ''}>${esc(l.name)} (${dateRange(l.start_date, l.end_date)})</option>`).join('')}</select></label>
       <fieldset><legend>Référents</legend><div class="checks">${leads.map(u =>
         `<label><input type="checkbox" name="leads" value="${esc(u.id)}" ${sel.has(u.id) ? 'checked' : ''}>${esc(u.name)}</label>`).join('')
         || '<span class="muted">Aucun référent nommé pour l’instant.</span>'}</div></fieldset>
@@ -383,17 +397,117 @@ async function saveExercise(form, e) {
   } catch (err) { $('#exerr').textContent = err.message; btn.disabled = false; }
 }
 
+// ---------- GN ----------
+const PART = { interested: 'Intéressé', registered: 'Inscrit auprès de l’orga', confirmed: 'Confirmé' };
+
+async function renderLarps() {
+  larps = await api('/larps');
+  const today = iso(new Date()), next = larps.filter(l => l.end_date >= today), past = larps.filter(l => l.end_date < today).reverse();
+  const card = l => `<a class="excard" href="#gn-${l.id}">
+      ${l.my_status ? `<span class="par">${PART[l.my_status]}</span>` : ''}
+      <div class="tm">${dateRange(l.start_date, l.end_date)}</div><h3>${esc(l.name)}</h3>
+      ${l.place ? `<div class="th">${esc(l.place)}</div>` : ''}
+      <div class="meta">${l.participants} participant${l.participants > 1 ? 's' : ''} · ${l.confirmed} confirmé${l.confirmed > 1 ? 's' : ''}
+        ${l.trainings ? ` · ${l.trainings} entraînement${l.trainings > 1 ? 's' : ''} de préparation` : ''}</div></a>`;
+  main.dataset.view = 'gn';
+  main.innerHTML = `<div class="wrap">
+    <div class="wk"><h2>GN</h2>${canEdit() ? '<button class="btn small" id="new-gn">+ Nouveau GN</button>' : ''}</div>
+    ${next.length ? `<div class="exgrid">${next.map(card).join('')}</div>` : '<p class="empty">Aucun GN à venir pour l’instant.</p>'}
+    ${past.length ? `<h3 class="sub">GN passés</h3><div class="exgrid">${past.map(card).join('')}</div>` : ''}</div>`;
+}
+
+async function renderLarp(id) {
+  const l = curLarp = await api('/larps/' + id);
+  const group = s => l.participants.filter(p => p.status === s);
+  const people = list => list.map(p => `<span>${avatar(p)}${esc(p.name)}${lvl(p.level)}</span>`).join('');
+  const lend = l.gear.filter(g => g.kind === 'lend'), need = l.gear.filter(g => g.kind === 'need');
+  const gearList = list => list.length ? `<ul class="gear">${list.map(g => `<li>${esc(g.description)} — <b>${esc(g.name)}</b>
+      ${g.user_id === me.id || canEdit() ? `<button class="icon" data-delgear="${g.id}" aria-label="Retirer l’annonce">×</button>` : ''}</li>`).join('')}</ul>`
+    : '<p class="muted">Rien pour l’instant.</p>';
+  main.dataset.view = 'gn-page';
+  main.innerHTML = `<div class="wrap narrow">
+    <a href="#gn" class="back">← Tous les GN</a>
+    <div class="kicker">${dateRange(l.start_date, l.end_date)}</div>
+    <h2 class="extitle">${esc(l.name)}</h2>
+    <div class="facts">${l.place ? `<span>${esc(l.place)}</span>` : ''}
+      ${l.url ? `<span><a href="${esc(l.url)}" target="_blank" rel="noopener">Site de l’organisation</a></span>` : ''}</div>
+    ${canEdit() ? '<div class="acts"><button class="btn" id="gn-edit">Modifier</button><button class="btn alt" id="gn-train">+ Entraînement de préparation</button></div>' : ''}
+    <h3>Ma participation</h3>
+    <div class="seg" role="group" aria-label="Ma participation">${[['', 'Pas concerné'], ...Object.entries(PART)].map(([k, v]) =>
+      `<button class="${(l.my_status || '') === k ? 'on' : ''}" data-part="${k}" aria-pressed="${(l.my_status || '') === k}">${v}</button>`).join('')}</div>
+    ${l.description ? `<div class="md exbody">${md(l.description)}</div>` : ''}
+    <h3>Participants · ${l.participants.length}</h3>
+    ${l.participants.length ? Object.entries(PART).reverse().map(([k, v]) => group(k).length
+      ? `<p class="grp">${v} · ${group(k).length}</p><div class="people">${people(group(k))}</div>` : '').join('') : '<p class="muted">Personne pour l’instant.</p>'}
+    <h3>Entraînements de préparation</h3>
+    ${l.trainings.length ? `<ul class="used">${l.trainings.map(t => `<li${t.cancelled ? ' class="cancelled"' : ''}><a href="#entrainement-${t.id}">${esc(t.title)}</a> — ${longDate(t.date)}, ${t.start_time}${t.cancelled ? ' (annulé)' : ''}</li>`).join('')}</ul>`
+      : '<p class="muted">Aucun pour l’instant.</p>'}
+    <h3>Covoiturage</h3>
+    ${l.carpools.map(c => {
+      const free = c.seats - c.passengers.length, inside = c.passengers.some(p => p.id === me.id);
+      return `<div class="car"><div><b>Départ de ${esc(c.from_city)}</b> · conduit par ${esc(c.driver)} · ${free > 0 ? `${free} place${free > 1 ? 's' : ''} libre${free > 1 ? 's' : ''}` : 'complet'}
+          ${c.note ? `<small>${esc(c.note)}</small>` : ''}
+          ${c.passengers.length ? `<small>Passagers : ${esc(c.passengers.map(p => p.name).join(', '))}</small>` : ''}</div>
+        <div class="row">${c.driver_id !== me.id ? (inside ? `<button class="btn alt small" data-seat="${c.id}">Je descends</button>`
+          : free > 0 ? `<button class="btn small" data-seat="${c.id}" data-going="1">Je monte</button>` : '') : ''}
+          ${c.driver_id === me.id || canEdit() ? `<button class="icon" data-delcar="${c.id}" aria-label="Retirer le covoiturage">×</button>` : ''}</div></div>`;
+    }).join('') || '<p class="muted">Aucune voiture proposée pour l’instant.</p>'}
+    <form id="cf" class="inline-form"><label>Je propose une voiture depuis<input name="from_city" maxlength="80" required placeholder="Ville"></label>
+      <label>Places<input type="number" name="seats" min="1" max="8" value="3" required></label>
+      <label>Remarque<input name="note" maxlength="200" placeholder="Départ vendredi 18 h…"></label><button class="btn small">Proposer</button></form>
+    <h3>Matériel</h3>
+    <div class="grid2"><div><p class="grp">À prêter</p>${gearList(lend)}</div><div><p class="grp">Recherché</p>${gearList(need)}</div></div>
+    <form id="gf" class="inline-form"><label>Je<select name="kind"><option value="lend">prête</option><option value="need">cherche</option></select></label>
+      <label>Matériel<input name="description" maxlength="200" required placeholder="Bouclier rond, cape, épée longue…"></label><button class="btn small">Ajouter</button></form>
+    ${l.history ? `<h3>Historique</h3><div class="hist">${l.history.map(h =>
+      `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}</div>`).join('') || 'Aucune modification.'}</div>` : ''}
+  </div>`;
+  const send = (form, path) => form.onsubmit = async e => {
+    e.preventDefault();
+    try { await api(path, { method: 'POST', body: Object.fromEntries(new FormData(form)) }); toast('Ajouté'); await renderLarp(id); }
+    catch (err) { toast(err.message); }
+  };
+  send($('#cf'), `/larps/${id}/carpools`);
+  send($('#gf'), `/larps/${id}/gear`);
+}
+
+function larpForm(l) {
+  main.dataset.view = 'gn-form';
+  main.innerHTML = `<div class="wrap narrow">
+    <button type="button" class="back" data-go="${l ? 'gn-' + l.id : 'gn'}">← Retour sans enregistrer</button>
+    <h2 class="extitle">${l ? 'Modifier le GN' : 'Nouveau GN'}</h2>
+    <form id="lf2" novalidate>
+      <label>Nom<input name="name" required maxlength="120" value="${esc(l?.name)}"></label>
+      <div class="grid2"><label>Début<input type="date" name="start_date" required value="${esc(l?.start_date)}"></label>
+        <label>Fin<input type="date" name="end_date" required value="${esc(l?.end_date)}"></label></div>
+      <label>Lieu<input name="place" maxlength="160" value="${esc(l?.place)}"></label>
+      <label>Site de l’organisation<input type="url" name="url" maxlength="300" value="${esc(l?.url)}" placeholder="https://…"></label>
+      <label>Description (titres #, listes -, **gras**)<textarea name="description" rows="8" maxlength="5000">${esc(l?.description)}</textarea></label>
+      <p class="err" id="lerr" role="alert"></p>
+      <div class="acts"><button class="btn">${l ? 'Enregistrer' : 'Créer le GN'}</button></div>
+    </form></div>`;
+  $('#lf2').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const saved = await api(l ? '/larps/' + l.id : '/larps', { method: l ? 'PUT' : 'POST', body: Object.fromEntries(new FormData(e.target)) });
+      toast(l ? 'GN enregistré' : 'GN créé');
+      if (location.hash === '#gn-' + saved.id) await renderLarp(saved.id); else location.hash = 'gn-' + saved.id;
+    } catch (err) { $('#lerr').textContent = err.message; }
+  };
+}
+
 // ---------- historique ----------
 async function renderHistory() {
   const rows = await api('/history' + (histType ? '?type=' + encodeURIComponent(histType) : ''));
   main.dataset.view = 'historique';
   main.innerHTML = `<div class="wrap"><div class="wk"><h2>Historique des modifications</h2></div>
-    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['arme', 'Armes']]
+    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['gn', 'GN'], ['arme', 'Armes']]
       .map(([v, l]) => `<option value="${v}" ${v === histType ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     ${rows.length ? `<div class="scroll"><table><thead><tr><th>Date</th><th>Auteur</th><th>Objet</th><th>Champ</th><th>Changement</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${when(r.at)}</td><td>${esc(r.actor)}</td>
         <td>${r.object_type === 'entraînement' ? `<a href="#entrainement-${esc(r.object_id)}">${esc(r.label || 'Entraînement ' + r.object_id)}</a>`
-          : r.object_type === 'exercice' ? `<a href="#exercice-${esc(r.object_id)}">${esc(r.label || 'Exercice ' + r.object_id)}</a>` : esc(r.label || r.object_id)}</td>
+          : r.object_type === 'exercice' ? `<a href="#exercice-${esc(r.object_id)}">${esc(r.label || 'Exercice ' + r.object_id)}</a>`
+          : r.object_type === 'gn' ? `<a href="#gn-${esc(r.object_id)}">${esc(r.label || 'GN ' + r.object_id)}</a>` : esc(r.label || r.object_id)}</td>
         <td>${esc(r.field)}</td><td class="chg">${change(r.before, r.after)}${r.comment ? `<br><i>${esc(r.comment)}</i>` : ''}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="empty">Aucune modification enregistrée.</p>'}</div>`;
 }
@@ -512,6 +626,20 @@ document.addEventListener('click', async e => {
       if (cur?.id === Number(el.dataset.reg)) await showTraining(cur.id);
       return;
     }
+    if (el.id === 'new-gn') return larpForm(null);
+    if (el.id === 'gn-edit') return larpForm(curLarp);
+    if (el.id === 'gn-train') return await editForm({ larp_id: curLarp.id, title: `Préparation ${curLarp.name}`.slice(0, 120), theme: 'Préparation GN' });
+    if (el.dataset.part !== undefined) {
+      await api(`/larps/${curLarp.id}/participation`, { method: 'PUT', body: { status: el.dataset.part } });
+      toast('Participation enregistrée'); return await renderLarp(curLarp.id);
+    }
+    if (el.dataset.seat) {
+      el.disabled = true;
+      await api(`/carpools/${el.dataset.seat}/seat`, { method: 'POST', body: { going: !!el.dataset.going } });
+      return await renderLarp(curLarp.id);
+    }
+    if (el.dataset.delcar) { await api('/carpools/' + el.dataset.delcar, { method: 'DELETE', body: {} }); toast('Covoiturage retiré'); return await renderLarp(curLarp.id); }
+    if (el.dataset.delgear) { await api('/gear/' + el.dataset.delgear, { method: 'DELETE', body: {} }); toast('Annonce retirée'); return await renderLarp(curLarp.id); }
     if (el.dataset.go) return location.hash === '#' + el.dataset.go ? route() : void (location.hash = el.dataset.go);
     if (el.id === 'new-ex') return exerciseForm(null);
     if (el.id === 'ex-edit') { exercises ??= await api('/exercises'); return exerciseForm(curEx); }

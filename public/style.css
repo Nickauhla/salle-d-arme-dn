@@ -159,5 +159,19 @@ figure img{display:block;max-width:100%;height:auto;border:1px solid var(--line)
 a.people{text-decoration:none;color:inherit}
 .weapons{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px;margin-bottom:10px}
 
+/* GN */
+.seg{display:flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:4px;overflow:hidden;width:fit-content;max-width:100%}
+.seg button{background:var(--paper);border:0;border-right:1px solid var(--line);min-height:44px;padding:0 16px;cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button.on{background:var(--lap);color:#fff;font-weight:700}
+.grp{margin:14px 0 6px;font-weight:700;color:var(--mute);font-size:15px}
+.car{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 0;border-bottom:1px dotted var(--line)}
+.car small{display:block;color:var(--mute);font-size:14px}
+.inline-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end;margin-top:12px;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:12px}
+.gear{margin:0;padding-left:20px}
+.gear li{padding:3px 0}
+.gear .icon{width:32px;height:32px;margin-left:6px}
+li.cancelled a{text-decoration:line-through}
+
 .toast{position:fixed;left:50%;bottom:20px;transform:translate(-50%,120px);background:var(--ink);color:#fff;padding:12px 20px;border-radius:6px;transition:transform .2s;z-index:30}
 .toast.on{transform:translate(-50%,0)}

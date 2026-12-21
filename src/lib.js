@@ -54,6 +54,7 @@ export function cleanTraining(b = {}) {
     place: str(b.place, 160),
     level: b.level === '' || b.level == null ? null : Number(b.level),
     gear: str(b.gear, 1000),
+    larp_id: posInt(b.larp_id),
   };
   if (!t.title) throw new Invalid('Le titre est obligatoire.');
   if (!DATE.test(t.date) || isNaN(Date.parse(t.date))) throw new Invalid('Date invalide.');
@@ -143,6 +144,39 @@ export function diff(before, after, fields) {
   return fields
     .filter(f => String(before?.[f] ?? '') !== String(after?.[f] ?? ''))
     .map(f => [f, before?.[f] ?? null, after?.[f] ?? null]);
+}
+
+// ---------- GN ----------
+export const LARP_STATUS = ['interested', 'registered', 'confirmed'];
+
+export function cleanLarp(b = {}) {
+  const l = {
+    name: str(b.name, 120),
+    start_date: str(b.start_date, 10),
+    end_date: str(b.end_date, 10) || str(b.start_date, 10),
+    place: str(b.place, 160),
+    url: str(b.url, 300),
+    description: str(b.description, 5000),
+  };
+  if (!l.name) throw new Invalid('Le nom du GN est obligatoire.');
+  if (!DATE.test(l.start_date) || !DATE.test(l.end_date) || isNaN(Date.parse(l.start_date)) || isNaN(Date.parse(l.end_date))) throw new Invalid('Dates invalides.');
+  if (l.end_date < l.start_date) throw new Invalid('La fin doit être après le début.');
+  if (l.url && !/^https?:\/\/[^\s]+$/.test(l.url)) throw new Invalid('Le lien doit commencer par http:// ou https://.');
+  return l;
+}
+
+export function cleanCarpool(b = {}) {
+  const c = { from_city: str(b.from_city, 80), seats: Number(b.seats), note: str(b.note, 200) };
+  if (!c.from_city) throw new Invalid('Ville de départ obligatoire.');
+  if (!(Number.isInteger(c.seats) && c.seats >= 1 && c.seats <= 8)) throw new Invalid('Entre 1 et 8 places.');
+  return c;
+}
+
+export function cleanGear(b = {}) {
+  const g = { kind: b.kind, description: str(b.description, 200) };
+  if (!['lend', 'need'].includes(g.kind)) throw new Invalid('Type inconnu.');
+  if (!g.description) throw new Invalid('Décris le matériel.');
+  return g;
 }
 
 // ---------- niveaux et maîtrises ----------
