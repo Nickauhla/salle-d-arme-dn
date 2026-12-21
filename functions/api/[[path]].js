@@ -3,9 +3,11 @@
 // SESSION_SECRET, ADMIN_IDS (ids Discord séparés par des virgules), DEV_LOGIN (=1 en local seulement).
 // Bot (facultatif, désactivé si absent) : DISCORD_BOT_TOKEN, DISCORD_PUBLIC_KEY, CRON_SECRET,
 // DISCORD_CHANNEL_ID (salon par défaut tant qu'aucun admin n'en a choisi un sur la page Membres).
+// Google Agenda (facultatif) : GOOGLE_SERVICE_ACCOUNT, GOOGLE_CALENDAR_ID (voir src/gcal.js).
 import { Invalid, ROLES, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
   cleanExercise, cleanBlocks, blocksText, parisDate, frDate, verifyDiscord, discordMessage, sameString,
   cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, cleanPlace, LARP_STATUS, GROUP_MODES, cleanGroup } from '../../src/lib.js';
+import { gcalReady, pushEvent, dropEvent } from '../../src/gcal.js';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
@@ -259,9 +261,10 @@ async function getProfile({ env, me, params: [id] }) {
   return json(u);
 }
 
+// Un référent ne change pas son propre niveau ; un admin gère tout, lui compris.
 const editTarget = async (env, me, id) => {
   requireEdit(me);
-  if (id === me.id) throw new Denied('Un autre référent doit modifier ton niveau.');
+  if (id === me.id && me.role !== 'admin') throw new Denied('Un autre référent doit modifier ton niveau.');
   const u = await env.DB.prepare('SELECT id, level FROM users WHERE id = ?').bind(id).first();
   if (!u) throw new Invalid('Membre introuvable.');
   return u;
@@ -432,6 +435,7 @@ async function createTraining({ env, me, body, url, bg }) {
   // L'id vient de RETURNING : un max(id) relu après le batch pourrait être celui d'une création simultanée.
   const [{ results: [{ id }] }] = await env.DB.batch(insertTrainingStmts(env, me, t, program, leads));
   bg(publishPending(env, url.origin));
+  bgCal(bg, env, url.origin);
   return json(await loadTraining(env, id), 201);
 }
 
@@ -448,6 +452,7 @@ async function createSeries({ env, me, body, url, bg }) {
   for (const date of dates) st.push(...insertTrainingStmts(env, me, { ...base, date }, program, leads, '(SELECT max(id) FROM training_series)'));
   await env.DB.batch(st);
   bg(publishPending(env, url.origin));
+  bgCal(bg, env, url.origin);
   return json({ created: dates.length, dates }, 201);
 }
 
@@ -479,10 +484,12 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
   }
   // Les coordonnées suivent le lieu : pas d'entrée de journal à part.
   if (st.length || old.lat !== t.lat || old.lon !== t.lon) {
-    st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ?, larp_id = ?, lat = ?, lon = ? WHERE id = ?`)
+    st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ?, larp_id = ?, lat = ?, lon = ?,
+        gcal_dirty = gcal_dirty + 1 WHERE id = ?`)
       .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.cancelled, t.larp_id, t.lat, t.lon, id));
     await env.DB.batch([...st, unlock]);
     bg(syncTraining(env, url.origin, id).then(() => publishPending(env, url.origin)));
+    bgCal(bg, env, url.origin);
     if (t.cancelled && !old.cancelled && old.registrants.length) bg(notifyCancel(env, old));
   } else await unlock.run();
   return json(await loadTraining(env, id));
@@ -504,7 +511,38 @@ async function deleteTraining({ env, me, params: [id], bg }) {
   // L'annonce Discord disparaît avec la séance (son bouton « Voir la fiche » mènerait à une page vide).
   if (t.discord_message_id) bg(announceChannel(env).then(c => c &&
     discordApi(env, `/channels/${t.discord_channel_id || c}/messages/${t.discord_message_id}`, 'DELETE')));
+  if (gcalReady(env)) bg(dropEvent(env, id));
   return json({ ok: true });
+}
+
+// ---------- Google Agenda ----------
+// gcal_dirty compte les changements non poussés : remis à 0 seulement s'il n'a pas bougé pendant l'envoi.
+// Au plus `limit` séances par appel (limite de sous-requêtes Cloudflare) ; le reste part au prochain appel.
+async function syncCalendar(env, origin, limit = 15) {
+  if (!gcalReady(env)) return 0;
+  const { results } = await env.DB.prepare('SELECT id, gcal_dirty FROM trainings WHERE gcal_dirty > 0 ORDER BY date < ?, date LIMIT ?')
+    .bind(parisDate(), limit).all();
+  for (const { id, gcal_dirty } of results) {
+    await pushEvent(env, await loadTraining(env, id), origin);
+    await env.DB.prepare('UPDATE trainings SET gcal_dirty = 0 WHERE id = ? AND gcal_dirty = ?').bind(id, gcal_dirty).run();
+  }
+  return results.length;
+}
+const bgCal = (bg, env, origin) => gcalReady(env) && bg(syncCalendar(env, origin));
+const calPending = async env => (await env.DB.prepare('SELECT count(*) AS n FROM trainings WHERE gcal_dirty > 0').first()).n;
+
+async function getCalendar({ env, me }) {
+  requireAdmin(me);
+  return json({ ready: gcalReady(env), pending: await calPending(env) });
+}
+
+// Bouton « Synchroniser » de la page Membres : un lot par appel, la page rappelle tant qu'il en reste.
+async function runCalendarSync({ env, me, url }) {
+  requireAdmin(me);
+  if (!gcalReady(env)) throw new Invalid('Google Agenda non configuré : secrets GOOGLE_SERVICE_ACCOUNT et GOOGLE_CALENDAR_ID.');
+  try { await syncCalendar(env, url.origin); }
+  catch (e) { console.error('gcal', e); throw new Invalid('Google refuse la synchronisation : ' + e.message.slice(0, 300)); }
+  return json({ ready: true, pending: await calPending(env) });
 }
 
 // ---------- inscriptions ----------
@@ -647,7 +685,8 @@ async function sendReminders(env, origin) {
 // Appelé chaque jour par le Worker planifié (dossier cron/).
 async function cron(request, env, origin) {
   if (!env.CRON_SECRET || !sameString(request.headers.get('x-cron-secret') || '', env.CRON_SECRET)) return fail(403, 'Refusé.');
-  return json({ published: await publishPending(env, origin), reminders: await sendReminders(env, origin), digests: await sendDigests(env, origin) });
+  return json({ published: await publishPending(env, origin), reminders: await sendReminders(env, origin), digests: await sendDigests(env, origin),
+    calendar: await syncCalendar(env, origin).catch(e => (console.error('gcal', e), -1)) });
 }
 
 // Clics sur les boutons du bot. Discord signe chaque requête (Ed25519).
@@ -699,16 +738,17 @@ async function getImage({ env, params: [id] }) {
 }
 
 // ---------- exercices ----------
-const EX_FIELDS = ['title', 'weapons', 'level', 'minutes', 'participants', 'tags'];
-const EX_LABEL = { title: 'titre', weapons: 'armes', level: 'niveau conseillé', minutes: 'durée', participants: 'participants', tags: 'mots-clés' };
+const EX_FIELDS = ['kind', 'title', 'weapons', 'level', 'minutes', 'participants', 'tags'];
+const EX_LABEL = { kind: 'type', title: 'titre', weapons: 'armes', level: 'niveau conseillé', minutes: 'durée', participants: 'participants', tags: 'mots-clés' };
+const KIND_LABEL = { exercise: 'un exercice', game: 'un jeu', reference: 'une référence' };
 const STATUS_LABEL = { proposed: 'proposé', validated: 'validé', rejected: 'refusé' };
 
 async function listExercises({ env, me }) {
   const { results } = await env.DB.prepare(
-    `SELECT e.id, e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, e.status, e.author_id, u.name AS author,
+    `SELECT e.id, e.kind, e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, e.status, e.author_id, u.name AS author,
        (SELECT group_concat(DISTINCT type) FROM exercise_blocks b WHERE b.exercise_id = e.id) AS kinds
      FROM exercises e JOIN users u ON u.id = e.author_id
-     WHERE e.status = 'validated' OR (e.status = 'proposed' AND (?1 OR e.author_id = ?2))
+     WHERE e.status = 'validated' OR ?1 OR e.author_id = ?2
      ORDER BY e.title COLLATE NOCASE`).bind(canEdit(me) ? 1 : 0, me.id).all();
   return json(results);
 }
@@ -720,7 +760,12 @@ async function loadExercise(env, id) {
   return e;
 }
 const canSee = (me, e) => e.status === 'validated' || canEdit(me) || e.author_id === me.id;
-const canModify = (me, e) => canEdit(me) || (e.author_id === me.id && e.status === 'proposed');
+// L'auteur garde la main sur sa proposition tant qu'elle n'est pas validée (refusée : il la corrige et la renvoie).
+const canModify = (me, e) => canEdit(me) || (e.author_id === me.id && e.status !== 'validated');
+// Notification aux référents et admins d'une fiche à valider (idSql : id ou NEW_EX dans le batch de création).
+const notifyReviewers = (env, me, text, idSql, id) => env.DB.prepare(
+  `INSERT INTO notifications (user_id, text, link) SELECT id, ?, 'exercice-' || ${idSql} FROM users WHERE role IN ('referent', 'admin') AND id <> ?`)
+  .bind(text, ...(id === undefined ? [] : [id]), me.id);
 
 async function getExercise({ env, me, params: [id] }) {
   const e = await loadExercise(env, id);
@@ -729,7 +774,7 @@ async function getExercise({ env, me, params: [id] }) {
     `SELECT DISTINCT t.id, t.title, t.date FROM program_items p JOIN trainings t ON t.id = p.training_id
      WHERE p.exercise_id = ? ORDER BY t.date DESC LIMIT 30`).bind(id).all()).results;
   if (canEdit(me)) e.history = (await env.DB.prepare(
-    `SELECT a.at, a.field, a.before, a.after, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
+    `SELECT a.at, a.field, a.before, a.after, a.comment, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
      WHERE a.object_type = 'exercice' AND a.object_id = ? ORDER BY a.id DESC LIMIT 100`).bind(String(id)).all()).results;
   e.can_modify = canModify(me, e);
   return json(e);
@@ -747,11 +792,12 @@ async function createExercise({ env, me, body }) {
   const e = cleanExercise(body), blocks = cleanBlocks(body.blocks);
   const status = canEdit(me) ? 'validated' : 'proposed';
   const [{ results: [{ id }] }] = await env.DB.batch([
-    env.DB.prepare(`INSERT INTO exercises (id, title, weapons, level, minutes, participants, tags, status, author_id) VALUES (${NEXT_EX}, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
-      .bind(e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, status, me.id),
+    env.DB.prepare(`INSERT INTO exercises (id, kind, title, weapons, level, minutes, participants, tags, status, author_id) VALUES (${NEXT_EX}, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+      .bind(e.kind, e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, status, me.id),
     ...blockStmts(env, NEW_EX, blocks),
     env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'exercice', ${NEW_EX}, 'création', NULL, ?)`)
       .bind(me.id, `${e.title} (${STATUS_LABEL[status]})`),
+    ...(status === 'proposed' ? [notifyReviewers(env, me, `${me.name} propose ${KIND_LABEL[e.kind]} à valider : ${e.title}.`, NEW_EX)] : []),
   ]);
   return json(await loadExercise(env, id), 201);
 }
@@ -763,29 +809,40 @@ async function updateExercise({ env, me, body, params: [id] }) {
   const unlock = await checkLock(env, 'exercise', id, body.lock_token);
   const e = cleanExercise(body), blocks = cleanBlocks(body.blocks);
   const st = [], log = (f, b, a) => st.push(auditStmt(env, me.id, 'exercice', id, f, b, a));
-  for (const [f, b, a] of diff(old, e, EX_FIELDS)) log(EX_LABEL[f], b, a);
+  for (const [f, b, a] of diff(old, e, EX_FIELDS)) log(EX_LABEL[f], f === 'kind' ? KIND_LABEL[b] : b, f === 'kind' ? KIND_LABEL[a] : a);
   const oldB = blocksText(old.blocks), newB = blocksText(blocks);
   if (oldB !== newB || JSON.stringify(old.blocks) !== JSON.stringify(blocks)) {
     log('contenu', oldB, newB);
     st.push(env.DB.prepare('DELETE FROM exercise_blocks WHERE exercise_id = ?').bind(id), ...blockStmts(env, '?', blocks, id));
   }
+  // Proposition refusée corrigée par son auteur : elle repart en validation.
+  if (st.length && old.status === 'rejected' && !canEdit(me)) {
+    log('statut', STATUS_LABEL.rejected, STATUS_LABEL.proposed);
+    st.push(env.DB.prepare("UPDATE exercises SET status = 'proposed' WHERE id = ?").bind(id),
+      notifyReviewers(env, me, `${me.name} a corrigé sa proposition refusée : ${e.title}.`, '?', Number(id)));
+  }
   if (st.length) {
-    st.unshift(env.DB.prepare('UPDATE exercises SET title = ?, weapons = ?, level = ?, minutes = ?, participants = ?, tags = ? WHERE id = ?')
-      .bind(e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, id));
+    st.unshift(env.DB.prepare('UPDATE exercises SET kind = ?, title = ?, weapons = ?, level = ?, minutes = ?, participants = ?, tags = ? WHERE id = ?')
+      .bind(e.kind, e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, id));
     await env.DB.batch([...st, unlock]);
   } else await unlock.run();
   return json(await loadExercise(env, id));
 }
 
+// Refus : motif obligatoire, montré à l'auteur qui peut corriger et renvoyer. L'auteur est prévenu dans les deux cas.
 async function setExerciseStatus({ env, me, body, params: [id] }) {
   requireEdit(me);
   if (!['validated', 'rejected'].includes(body?.status)) throw new Invalid('Statut inconnu.');
-  const old = await env.DB.prepare('SELECT status FROM exercises WHERE id = ?').bind(id).first();
+  const comment = cleanComment(body?.comment);
+  if (body.status === 'rejected' && !comment) throw new Invalid('Indique le motif du refus : l’auteur le verra pour corriger sa proposition.');
+  const old = await env.DB.prepare('SELECT status, title, author_id FROM exercises WHERE id = ?').bind(id).first();
   if (!old) return fail(404, 'Exercice introuvable.');
   await checkFree(env, me, 'exercise', id);
   if (old.status !== body.status) await env.DB.batch([
-    env.DB.prepare('UPDATE exercises SET status = ? WHERE id = ?').bind(body.status, id),
-    auditStmt(env, me.id, 'exercice', id, 'statut', STATUS_LABEL[old.status], STATUS_LABEL[body.status]),
+    env.DB.prepare('UPDATE exercises SET status = ?, review_comment = ? WHERE id = ?').bind(body.status, body.status === 'rejected' ? comment : null, id),
+    auditStmt(env, me.id, 'exercice', id, 'statut', STATUS_LABEL[old.status], STATUS_LABEL[body.status], comment),
+    ...notify(env, me, old.author_id, body.status === 'rejected'
+      ? `${me.name} a refusé ta proposition ${old.title} : ${comment}` : `${me.name} a validé ta proposition ${old.title}.`, `exercice-${id}`),
   ]);
   return json({ ok: true });
 }
@@ -851,7 +908,7 @@ async function loadLarp(env, id) {
   l.gear = await all(`SELECT g.id, g.kind, g.description, g.user_id, u.name FROM gear_offers g JOIN users u ON u.id = g.user_id
     WHERE g.larp_id = ? ORDER BY g.created_at`);
   l.groups = await all(`SELECT g.id, g.name, g.description, g.leader_id, g.leader_name, u.name AS leader, u.avatar AS leader_avatar,
-      EXISTS (SELECT 1 FROM larp_participants p WHERE p.larp_id = g.larp_id AND p.user_id = g.leader_id) AS leader_in
+      EXISTS (SELECT 1 FROM larp_participants p WHERE p.larp_id = g.larp_id AND p.user_id = g.leader_id AND p.status = 'confirmed') AS leader_in
     FROM larp_groups g LEFT JOIN users u ON u.id = g.leader_id WHERE g.larp_id = ? ORDER BY g.name COLLATE NOCASE`);
   const members = await all(`SELECT m.id AS entry_id, m.group_id, m.user_id AS id, coalesce(u.name, m.name) AS name, u.avatar, u.level
     FROM larp_group_members m LEFT JOIN users u ON u.id = m.user_id WHERE m.larp_id = ? ORDER BY coalesce(u.name, m.name) COLLATE NOCASE`);
@@ -907,15 +964,17 @@ async function setParticipation({ env, me, body, params: [id] }) {
   const larp = await env.DB.prepare('SELECT name, created_by FROM larps WHERE id = ?').bind(id).first();
   if (!larp) throw new Invalid('GN inconnu.');
   const old = (await env.DB.prepare('SELECT status FROM larp_participants WHERE larp_id = ? AND user_id = ?').bind(id, me.id).first())?.status || null;
+  // Groupes réservés aux confirmés : quitter « confirmé » fait sortir de son groupe (chef prévenu).
+  const inGroup = status === 'confirmed';
   if (old !== status) await env.DB.batch([
-    ...(status ? [] : [env.DB.prepare(`INSERT INTO notifications (user_id, text, link)
+    ...(inGroup ? [] : [env.DB.prepare(`INSERT INTO notifications (user_id, text, link)
       SELECT g.leader_id, ?3 || ' a quitté ton groupe ' || g.name || ' (' || ?4 || ').', 'gn-' || ?1
       FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.larp_id = ?1 AND m.user_id = ?2 AND g.leader_id <> ?2`)
       .bind(Number(id), me.id, me.name, larp.name)]),
     status ? env.DB.prepare(`INSERT INTO larp_participants (larp_id, user_id, status) VALUES (?, ?, ?)
                ON CONFLICT(larp_id, user_id) DO UPDATE SET status = excluded.status, updated_at = datetime('now')`).bind(id, me.id, status)
       : env.DB.prepare('DELETE FROM larp_participants WHERE larp_id = ? AND user_id = ?').bind(id, me.id),
-    status ? env.DB.prepare(`INSERT INTO larp_group_members (larp_id, group_id, user_id)
+    inGroup ? env.DB.prepare(`INSERT INTO larp_group_members (larp_id, group_id, user_id)
                SELECT larp_id, id, ?1 FROM larp_groups WHERE larp_id = ?2 AND leader_id = ?1 LIMIT 1 ON CONFLICT(larp_id, user_id) DO NOTHING`).bind(me.id, Number(id))
       : env.DB.prepare('DELETE FROM larp_group_members WHERE larp_id = ? AND user_id = ?').bind(id, me.id),
     auditStmt(env, me.id, 'gn', id, `participation de ${me.name}`, LARP_STATUS_LABEL[old] || 'non', LARP_STATUS_LABEL[status] || 'non'),
@@ -977,22 +1036,22 @@ async function deleteGear({ env, me, params: [gid] }) {
 
 // ---------- groupes de GN ----------
 // manage : créer, modifier, supprimer des groupes, placer n'importe qui ; join : choisir son propre groupe.
-// Seuls les participants (et les noms saisis à la main) entrent dans un groupe.
+// Seuls les participants confirmés (et les noms saisis à la main) entrent dans un groupe.
 // ponytail: pas de verrou d'édition sur les groupes, la dernière écriture gagne ; ajouter un verrou si des conflits apparaissent.
 const GROUP_MODE_LABEL = { referent: 'référents seulement', join: 'chacun choisit son groupe', open: 'ouvert à tous' };
 
 async function groupRights(env, me, larpId) {
-  const l = await env.DB.prepare(`SELECT group_mode, EXISTS (SELECT 1 FROM larp_participants WHERE larp_id = larps.id AND user_id = ?) AS mine
+  const l = await env.DB.prepare(`SELECT group_mode, EXISTS (SELECT 1 FROM larp_participants WHERE larp_id = larps.id AND user_id = ? AND status = 'confirmed') AS mine
     FROM larps WHERE id = ?`).bind(me.id, larpId).first();
   if (!l) throw new Invalid('GN inconnu.');
-  return { manage: canEdit(me) || (l.group_mode === 'open' && !!l.mine), join: !!l.mine && l.group_mode !== 'referent' };
+  return { manage: canEdit(me) || (l.group_mode === 'open' && !!l.mine), join: !!l.mine && l.group_mode !== 'referent', unconfirmed: !l.mine && l.group_mode !== 'referent' };
 }
 const requireManage = r => { if (!r.manage) throw new Denied('Seuls les référents peuvent organiser les groupes de ce GN.'); };
 const groupOf = (env, larpId, gid) => env.DB.prepare('SELECT * FROM larp_groups WHERE id = ? AND larp_id = ?').bind(gid, larpId).first();
-const isParticipant = (env, larpId, uid) => env.DB.prepare('SELECT 1 FROM larp_participants WHERE larp_id = ? AND user_id = ?').bind(larpId, uid).first();
-// Le chef membre du site est placé dans son groupe s'il participe. Sans gid (création), le groupe est le dernier inséré.
+const isConfirmed = (env, larpId, uid) => env.DB.prepare("SELECT 1 FROM larp_participants WHERE larp_id = ? AND user_id = ? AND status = 'confirmed'").bind(larpId, uid).first();
+// Le chef membre du site est placé dans son groupe s'il a confirmé sa présence. Sans gid (création), le groupe est le dernier inséré.
 const placeLeader = (env, larpId, gid, uid) => env.DB.prepare(`INSERT INTO larp_group_members (larp_id, group_id, user_id)
-  SELECT ?1, coalesce(?2, (SELECT max(id) FROM larp_groups)), ?3 WHERE EXISTS (SELECT 1 FROM larp_participants WHERE larp_id = ?1 AND user_id = ?3)
+  SELECT ?1, coalesce(?2, (SELECT max(id) FROM larp_groups)), ?3 WHERE EXISTS (SELECT 1 FROM larp_participants WHERE larp_id = ?1 AND user_id = ?3 AND status = 'confirmed')
   ON CONFLICT(larp_id, user_id) DO UPDATE SET group_id = excluded.group_id`).bind(larpId, gid, uid);
 const larpName = async (env, id) => (await env.DB.prepare('SELECT name FROM larps WHERE id = ?').bind(id).first())?.name;
 
@@ -1068,9 +1127,10 @@ async function placePerson({ env, me, body, params: [id] }) {
     return json({ ok: true });
   }
   const uid = String(body?.user_id || '');
-  if (uid === me.id ? !(r.join || r.manage) : !r.manage) throw new Denied(uid === me.id ? 'Les groupes de ce GN sont attribués par les référents.' : 'Seuls les référents peuvent placer les autres participants.');
+  if (uid === me.id ? !(r.join || r.manage) : !r.manage) throw new Denied(uid !== me.id ? 'Seuls les référents peuvent placer les autres participants.'
+    : r.unconfirmed ? 'Confirme ta présence à ce GN pour rejoindre un groupe.' : 'Les groupes de ce GN sont attribués par les référents.');
   const u = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(uid).first();
-  if (!u || !(await isParticipant(env, larpId, uid))) throw new Invalid('Seuls les participants du GN peuvent être placés dans un groupe.');
+  if (!u || !(await isConfirmed(env, larpId, uid))) throw new Invalid('Seuls les participants qui ont confirmé leur présence peuvent être placés dans un groupe.');
   const from = await env.DB.prepare('SELECT g.name, g.leader_id FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.larp_id = ? AND m.user_id = ?').bind(larpId, uid).first();
   if ((from?.name ?? null) === (to?.name ?? null)) return json({ ok: true });
   const ln = await larpName(env, larpId), link = `gn-${larpId}`;
@@ -1179,6 +1239,8 @@ const ROUTES = [
   ['PUT', /^\/users\/([\w-]+)\/role$/, setRole],
   ['GET', /^\/discord\/channel$/, getDiscordChannel],
   ['PUT', /^\/discord\/channel$/, setDiscordChannel],
+  ['GET', /^\/calendar$/, getCalendar],
+  ['POST', /^\/calendar\/sync$/, runCalendarSync],
   ['GET', /^\/profiles\/([\w-]+)$/, getProfile],
   ['PUT', /^\/users\/([\w-]+)\/level$/, setLevel],
   ['PUT', /^\/users\/([\w-]+)\/masteries\/(\d+)$/, setMastery],

@@ -89,8 +89,11 @@ export const programText = items => items
 // ---------- exercices ----------
 const list = (v, max) => [...new Set(String(v ?? '').split(',').map(s => s.trim()).filter(Boolean))].join(', ').slice(0, max);
 
+export const KINDS = ['exercise', 'game', 'reference'];
+
 export function cleanExercise(b = {}) {
   const e = {
+    kind: b.kind ?? 'exercise',
     title: str(b.title, 120),
     weapons: list(b.weapons, 200),
     level: b.level === '' || b.level == null ? null : Number(b.level),
@@ -98,9 +101,11 @@ export function cleanExercise(b = {}) {
     participants: str(b.participants, 40),
     tags: list(b.tags, 200),
   };
+  if (!KINDS.includes(e.kind)) throw new Invalid('Type de fiche inconnu.');
   if (!e.title) throw new Invalid('Le titre est obligatoire.');
   if (e.level !== null && !(Number.isInteger(e.level) && e.level >= 1 && e.level <= 5)) throw new Invalid('Niveau entre 1 et 5.');
   if (e.minutes !== null && !(Number.isInteger(e.minutes) && e.minutes >= 0 && e.minutes <= 600)) throw new Invalid('Durée invalide.');
+  if (e.kind === 'reference') Object.assign(e, { minutes: null, participants: '' });   // sans objet pour une référence
   return e;
 }
 

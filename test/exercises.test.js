@@ -30,6 +30,10 @@ test('exercice : listes normalisées, bornes', () => {
   assert.equal(e.minutes, 30);
   assert.throws(() => cleanExercise({ title: '' }), Invalid);
   assert.throws(() => cleanExercise({ title: 'x', minutes: 'abc' }), Invalid);
+  assert.equal(e.kind, 'exercise');
+  assert.throws(() => cleanExercise({ title: 'x', kind: 'video' }), Invalid);
+  const r = cleanExercise({ title: 'Livre', kind: 'reference', minutes: '30', participants: '2' });
+  assert.deepEqual([r.minutes, r.participants], [null, '']);
 });
 
 test('programme : lien vers une fiche conservé et journalisé', () => {

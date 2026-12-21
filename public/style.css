@@ -298,3 +298,31 @@ li.cancelled a{text-decoration:line-through}
 .notifs small{display:block;margin-top:2px;font-size:13px;color:var(--mute);font-weight:400}
 .notifs p{margin:0;padding:10px 16px 16px}
 @media(max-width:640px){.bar{position:relative}#nav .notif{position:static}.notifs{left:16px;right:16px;width:auto;top:calc(100% - 6px)}}
+
+/* bibliothèque : onglets, refus */
+#extabs{margin-bottom:14px}
+#extabs small{font-size:13px;opacity:.7;margin-left:2px}
+.excard .par.no{color:var(--red)}
+#exf[data-kind=reference] .notref{display:none}
+.review{background:#fff8e8;border-radius:14px;box-shadow:inset 4px 0 0 var(--gold),0 0 0 1px var(--line);padding:12px 16px;margin:12px 0}
+.review.no{background:#fbefed;box-shadow:inset 4px 0 0 var(--red),0 0 0 1px #e3c5c0}
+.review p{margin:4px 0}
+.review small{color:var(--mute);font-size:14px}
+
+/* GN : présence à confirmer pour les groupes */
+.callout{display:flex;justify-content:space-between;align-items:center;gap:12px 20px;flex-wrap:wrap;background:#fff4ea;border-radius:14px;box-shadow:inset 4px 0 0 var(--orange),0 0 0 1px #f4d3bd;padding:12px 16px;margin:0 0 12px}
+.callout b{display:block;color:var(--orange-d)}
+
+/* niveaux */
+.lvsec{padding:18px 0 26px;border-bottom:1px solid var(--line)}
+.lvsec .seal h3{font-size:30px;color:var(--ink);margin-bottom:2px}
+.lvbody{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:24px;align-items:start}
+.lvbody p{margin:0 0 10px;max-width:68ch}
+.lvbody h4{font:700 20px var(--title);margin:14px 0 4px}
+.lvbody ul{margin:0;padding-left:20px}
+.ph{aspect-ratio:4/3;border-radius:14px;display:grid;place-items:center;color:var(--mute);font-size:14px;
+  background:repeating-linear-gradient(135deg,#efe7d6 0 10px,#f7f2e8 10px 20px);box-shadow:inset 0 0 0 1px var(--line)}
+.ph span{background:var(--bg);padding:2px 10px;border-radius:8px}
+@media(max-width:640px){.lvbody{grid-template-columns:minmax(0,1fr)}}
+#extabs .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--orange);margin-left:6px;vertical-align:2px}
+.gform[hidden]{display:none}

@@ -74,7 +74,24 @@ Chaque push sur `main` déploie le site sur https://salle-d-arme-dn.pages.dev. A
 4. Salon des annonces : un admin le choisit sur la page **Membres** du site, section **Bot Discord**. Facultatif : le secret `DISCORD_CHANNEL_ID` (clic droit sur le salon → **Copier l'identifiant du salon**) sert de salon par défaut tant qu'aucun n'est choisi.
 5. Redéployer, puis **General Information → Interactions Endpoint URL** : `https://salle-d-arme-dn.pages.dev/api/discord/interactions` → **Save** (Discord vérifie l'adresse).
 
-Tâche quotidienne (publication à 7 jours, rappels de la veille) : le Worker du dossier `cron/` appelle `/api/cron` chaque jour à 17 h UTC. Il partage le secret `CRON_SECRET` avec le projet Pages.
+### 5. Google Agenda de l'association (facultatif)
+
+Le site copie chaque séance dans l'agenda Google de l'asso (création, modification, annulation avec « ANNULÉ — », suppression). Sens unique : une modification faite dans Google est écrasée au prochain changement sur le site.
+
+1. https://console.cloud.google.com → créer un projet « Salle d'Armes » → **API et services → Bibliothèque** → activer **Google Calendar API**.
+2. **IAM et administration → Comptes de service → Créer** (nom « salle-d-armes », aucun rôle). Ouvrir le compte → **Clés → Ajouter une clé → JSON** : un fichier se télécharge. Noter l'adresse du compte (`…@….iam.gserviceaccount.com`).
+3. Google Agenda → paramètres de l'agenda de l'asso → **Partager avec des personnes** → ajouter l'adresse du compte de service avec **Modifier les événements**. Plus bas, **Intégrer l'agenda** → copier l'**ID de l'agenda**.
+4. Secrets (ne rien coller dans un chat) :
+```powershell
+Get-Content "$HOME\Downloads\<fichier-de-cle>.json" -Raw | npx wrangler pages secret put GOOGLE_SERVICE_ACCOUNT --project-name salle-d-arme-dn
+```
+```powershell
+npx wrangler pages secret put GOOGLE_CALENDAR_ID --project-name salle-d-arme-dn
+```
+   Supprimer ensuite le fichier JSON téléchargé.
+5. Redéployer, puis page **Membres → Google Agenda → Synchroniser maintenant** pour copier les séances existantes.
+
+Tâche quotidienne (publication à 7 jours, rappels de la veille, reprise de l'agenda Google) : le Worker du dossier `cron/` appelle `/api/cron` chaque jour à 17 h UTC. Il partage le secret `CRON_SECRET` avec le projet Pages.
 
 ```powershell
 npx wrangler deploy --config cron/wrangler.toml

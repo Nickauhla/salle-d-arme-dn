@@ -1,11 +1,11 @@
 // La Salle d'Armes — front sans framework.
-// Vues : #planning, #entrainement-<id>, #exercices, #exercice-<id>, #gn, #gn-<id>, #profil, #membres, #membre-<id>, #historique.
+// Vues : #planning, #entrainement-<id>, #exercices (bibliothèque), #exercice-<id>, #gn, #gn-<id>, #niveaux, #profil, #membres, #membre-<id>, #historique.
 import { md, esc } from './md.js';
 const $ = s => document.querySelector(s);
 const main = $('#main'), sheet = $('#sheet');
 
 let me = null, users = null, cur = null, prog = [], histType = '';
-let exercises = null, exFilter = { q: '', w: '', l: '' }, curEx = null, blocks = [], exCats = [];
+let exercises = null, exFilter = { q: '', w: '', l: '', k: 'exercise' }, curEx = null, blocks = [], exCats = [];
 let larps = [], curLarp = null, places = null;
 
 // ---------- dates (heure locale) ----------
@@ -68,7 +68,7 @@ const change = (b, a) => `${b != null ? `<q>${esc(b)}</q> → ` : ''}<q>${esc(a 
 
 // ---------- navigation ----------
 function nav(h) {
-  const links = [['planning', 'Planning'], ['exercices', 'Exercices'], ['gn', 'GN'], ['profil', 'Mon profil'],
+  const links = [['planning', 'Planning'], ['exercices', 'Bibliothèque'], ['gn', 'GN'], ['niveaux', 'Niveaux'], ['profil', 'Mon profil'],
     ...(canEdit() ? [['membres', 'Membres'], ['historique', 'Historique']] : [])];
   const on = h.startsWith('entrainement') ? 'planning' : h.startsWith('exercice') ? 'exercices' : h.startsWith('membre-') ? 'membres'
     : h.startsWith('gn') ? 'gn' : h;
@@ -120,6 +120,7 @@ async function route() {
     if (h === 'membres' && canEdit()) { closeSheet(false); return await renderMembers(); }
     if (h === 'profil') { closeSheet(false); return await renderProfile(me.id); }
     if (h === 'gn') { closeSheet(false); return await renderLarps(); }
+    if (h === 'niveaux') { closeSheet(false); return renderLevels(); }
     const gn = h.match(/^gn-(\d+)$/);
     if (gn) { closeSheet(false); return await renderLarp(+gn[1]); }
     const mb = h.match(/^membre-([\w-]+)$/);
@@ -419,8 +420,10 @@ async function save(form, t, series) {
   } catch (e) { $('#ferr').textContent = e.message; btn.disabled = false; }
 }
 
-// ---------- exercices ----------
+// ---------- bibliothèque : exercices, jeux, références ----------
 const KIND = { text: 'Fiche', image: 'Schéma', video: 'Vidéo' };
+const TYPE = { exercise: 'Exercice', game: 'Jeu', reference: 'Référence' };
+const TYPES = { exercise: 'Exercices', game: 'Jeux', reference: 'Références' };
 const STATUS = { proposed: 'À valider', validated: 'Validé', rejected: 'Refusé' };
 const exMeta = e => [e.level && `niveau ${e.level} conseillé`, e.minutes && `${e.minutes} min`, e.participants && `${e.participants} participants`]
   .filter(Boolean).map(esc).join(' · ');
@@ -433,8 +436,9 @@ async function renderExercises() {
   const weapons = catsOf(exercises);
   main.dataset.view = 'exercices';
   main.innerHTML = `<div class="wrap">
-    <div class="wk"><h2>Exercices</h2>
-      <button class="btn small" id="new-ex">${canEdit() ? '+ Nouvel exercice' : '+ Proposer un exercice'}</button></div>
+    <div class="wk"><h2>Bibliothèque</h2>
+      <button class="btn small" id="new-ex">${canEdit() ? '+ Nouvelle fiche' : '+ Proposer une fiche'}</button></div>
+    <div class="seg" id="extabs" role="group" aria-label="Type de fiche"></div>
     <div class="tools">
       <label>Rechercher<input type="search" id="exq" value="${esc(exFilter.q)}" placeholder="Titre, catégorie, mot-clé…"></label>
       <label>Catégorie<select id="exw"><option value="">Toutes</option>${weapons.map(w => `<option ${w === exFilter.w ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label>
@@ -446,21 +450,29 @@ async function renderExercises() {
 
 function drawExercises() {
   const q = exFilter.q.trim().toLowerCase();
-  const shown = exercises.filter(e =>
+  $('#extabs').innerHTML = Object.entries(TYPES).map(([k, v]) => {
+    const n = exercises.filter(e => e.kind === k).length, wait = exercises.some(e => e.kind === k && e.status === 'proposed');
+    return `<button class="${exFilter.k === k ? 'on' : ''}" data-ktab="${k}" aria-pressed="${exFilter.k === k}">${v}${n ? ` <small>${n}</small>` : ''}${wait
+      ? '<i class="dot" title="Propositions à valider"></i>' : ''}</button>`;
+  }).join('');
+  const shown = exercises.filter(e => e.kind === exFilter.k &&
     (!q || `${e.title} ${e.weapons} ${e.tags}`.toLowerCase().includes(q)) &&
     (!exFilter.w || e.weapons.split(', ').includes(exFilter.w)) &&
     (!exFilter.l || String(e.level) === exFilter.l));
   const card = e => `<a class="excard" href="#exercice-${e.id}">
-      ${e.status === 'proposed' ? '<span class="par">À valider</span>' : ''}
+      ${e.status === 'proposed' ? '<span class="par">À valider</span>' : e.status === 'rejected' ? '<span class="par no">Refusée · à corriger</span>' : ''}
       <h3>${esc(e.title)}</h3>
       ${e.weapons ? `<div class="th">${esc(e.weapons)}</div>` : ''}
       ${exMeta(e) ? `<div class="meta">${exMeta(e)}</div>` : ''}
       <div class="kinds">${(e.kinds || '').split(',').filter(Boolean).map(k => `<span>${KIND[k]}</span>`).join('')}</div></a>`;
-  const pending = shown.filter(e => e.status === 'proposed'), ok = shown.filter(e => e.status !== 'proposed');
+  const by = st => shown.filter(e => e.status === st);
+  const section = (list, title) => list.length ? `<h3 class="sub">${title}</h3><div class="exgrid">${list.map(card).join('')}</div>` : '';
+  const pending = by('proposed'), refused = by('rejected'), ok = by('validated');
   $('#exlist').innerHTML =
-    (pending.length ? `<h3 class="sub">${canEdit() ? 'Propositions à valider' : 'Mes propositions en attente'}</h3><div class="exgrid">${pending.map(card).join('')}</div>` : '')
-    + (ok.length ? `${pending.length ? '<h3 class="sub">Base d’exercices</h3>' : ''}<div class="exgrid">${ok.map(card).join('')}</div>`
-      : `<p class="empty">${exercises.length ? 'Aucun exercice ne correspond.' : 'Aucun exercice pour l’instant.'}</p>`);
+    section(pending, canEdit() ? 'Propositions à valider' : 'Mes propositions en attente')
+    + section(refused, canEdit() ? 'Propositions refusées' : 'Mes propositions refusées')
+    + (ok.length ? `${pending.length || refused.length ? `<h3 class="sub">${TYPES[exFilter.k]} validés</h3>` : ''}<div class="exgrid">${ok.map(card).join('')}</div>`
+      : pending.length || refused.length ? '' : `<p class="empty">${exercises.some(e => e.kind === exFilter.k) ? 'Aucune fiche ne correspond.' : 'Aucune fiche de ce type pour l’instant.'}</p>`);
 }
 
 const blockHtml = b => b.type === 'text' ? `<div class="md">${md(b.content)}</div>`
@@ -470,45 +482,65 @@ const blockHtml = b => b.type === 'text' ? `<div class="md">${md(b.content)}</di
 
 async function renderExercise(id) {
   const e = curEx = await api('/exercises/' + id);
+  const author = e.author_id === me.id, review = canEdit() && e.status !== 'validated';
   main.dataset.view = 'exercice';
   main.innerHTML = `<div class="wrap narrow">
-    <a href="#exercices" class="back">← Tous les exercices</a>
-    ${e.weapons ? `<div class="kicker">${esc(e.weapons)}</div>` : ''}
+    <a href="#exercices" class="back">← Toute la bibliothèque</a>
+    <div class="kicker">${[TYPE[e.kind], e.weapons].filter(Boolean).map(esc).join(' · ')}</div>
     <h2 class="extitle">${esc(e.title)}${e.status !== 'validated' ? ` <span class="tagc">${STATUS[e.status]}</span>` : ''}</h2>
     <div class="facts">${exMeta(e) ? `<span>${exMeta(e)}</span>` : ''}<span>Proposé par <b>${esc(e.author)}</b></span>
       ${e.tags ? `<span>Mots-clés : ${esc(e.tags)}</span>` : ''}</div>
-    ${e.can_modify || (canEdit() && e.status !== 'validated') ? `<div class="acts">
-      ${e.can_modify ? '<button class="btn" id="ex-edit">Modifier</button>' : ''}
-      ${canEdit() && e.status !== 'validated' ? '<button class="btn alt" data-status="validated">Valider</button>' : ''}
-      ${canEdit() && e.status === 'proposed' ? '<button class="btn warn" data-status="rejected">Refuser</button>' : ''}
+    ${e.review_comment && e.status !== 'validated' ? `<div class="review${e.status === 'rejected' ? ' no' : ''}">
+      <b>${e.status === 'rejected' ? 'Proposition refusée' : 'Motif du refus précédent'}</b><p class="pre">${esc(e.review_comment)}</p>
+      ${e.status === 'rejected' && author ? '<small>Corrige la fiche puis enregistre : elle repartira en validation.</small>' : ''}</div>` : ''}
+    ${e.can_modify || review ? `<div class="acts">
+      ${e.can_modify ? `<button class="btn" id="ex-edit">${author && e.status === 'rejected' && !canEdit() ? 'Corriger et renvoyer' : 'Modifier'}</button>` : ''}
+      ${review ? '<button class="btn alt" data-status="validated">Valider</button>' : ''}
+      ${canEdit() && e.status === 'proposed' ? '<button class="btn warn" id="ex-refuse">Refuser</button>' : ''}
       ${e.can_modify ? '<button class="btn alt" id="ex-del">Supprimer</button>' : ''}</div>` : ''}
+    ${canEdit() && e.status === 'proposed' ? `<form id="rejf" class="gform" hidden><label>Motif du refus (obligatoire, visible par ${esc(e.author)})
+        <textarea name="comment" rows="3" maxlength="500" required placeholder="Ce qu’il faut corriger pour que la fiche soit validée"></textarea></label>
+      <div class="row"><button class="btn warn small">Confirmer le refus</button><button type="button" class="btn alt small" id="rejx">Annuler</button></div></form>` : ''}
     <article class="exbody">${e.blocks.map(blockHtml).join('') || '<p class="muted">Pas encore de contenu.</p>'}</article>
     <h3>Utilisé dans</h3>
     ${e.used_in.length ? `<ul class="used">${e.used_in.map(t => `<li><a href="#entrainement-${t.id}">${esc(t.title)}</a> — ${longDate(t.date)}</li>`).join('')}</ul>`
       : '<p class="muted">Aucun entraînement pour l’instant.</p>'}
     ${e.history ? `<h3>Historique</h3><div class="hist">${e.history.map(h =>
-      `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}</div>`).join('')}</div>` : ''}
+      `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}${h.comment ? ` — <i>${esc(h.comment)}</i>` : ''}</div>`).join('')}</div>` : ''}
   </div>`;
+  const f = $('#rejf');
+  if (f) f.onsubmit = async ev => {
+    ev.preventDefault();
+    if (!f.comment.value.trim()) return toast('Indique le motif du refus.');
+    try {
+      await api(`/exercises/${e.id}/status`, { method: 'POST', body: { status: 'rejected', comment: f.comment.value } });
+      toast('Proposition refusée, l’auteur est prévenu'); await renderExercise(e.id);
+    } catch (err) { toast(err.message); }
+  };
 }
 
 function exerciseForm(e) {
   blocks = (e?.blocks || []).map(b => ({ ...b, content: b.type === 'video' ? `https://www.youtube.com/watch?v=${b.content}` : b.content }));
-  const cats = catsOf([], e ? [e] : []), sel = new Set(e?.weapons ? e.weapons.split(', ') : []);
+  const cats = catsOf([], e ? [e] : []), sel = new Set(e?.weapons ? e.weapons.split(', ') : []), kind = e?.kind || exFilter.k;
   api('/tags').then(t => tagPool = t, () => {});
   main.dataset.view = 'exercice-form';
   main.innerHTML = `<div class="wrap narrow">
     <button type="button" class="back" data-go="${e ? 'exercice-' + e.id : 'exercices'}">← Retour sans enregistrer</button>
-    <h2 class="extitle">${e ? 'Modifier l’exercice' : canEdit() ? 'Nouvel exercice' : 'Proposer un exercice'}</h2>
+    <h2 class="extitle">${e ? 'Modifier la fiche' : canEdit() ? 'Nouvelle fiche' : 'Proposer une fiche'}</h2>
     ${!e && !canEdit() ? '<p class="muted">Ta proposition sera visible par tous après validation par un référent.</p>' : ''}
-    <form id="exf" novalidate>
+    ${e?.status === 'rejected' && !canEdit() ? `<div class="review no"><b>Motif du refus</b><p class="pre">${esc(e.review_comment)}</p>
+      <small>Une fois enregistrée, la fiche repart en validation.</small></div>` : ''}
+    <form id="exf" novalidate data-kind="${kind}">
+      <fieldset><legend>Type</legend><div class="checks">${Object.entries(TYPE).map(([k, v]) =>
+        `<label><input type="radio" name="kind" value="${k}" ${k === kind ? 'checked' : ''}>${v}</label>`).join('')}</div></fieldset>
       <label>Titre<input name="title" required maxlength="120" value="${esc(e?.title)}"></label>
       <fieldset><legend>Catégories</legend><div class="checks">${cats.map(c =>
         `<label><input type="checkbox" name="weapons" value="${esc(c)}" ${sel.has(c) ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div></fieldset>
       <div class="grid2">
         <label>Niveau conseillé<select name="level"><option value="">Tous niveaux</option>
           ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${e?.level === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-        <label>Durée (min)<input type="number" name="minutes" min="0" max="600" value="${esc(e?.minutes)}"></label>
-        <label>Participants<input name="participants" maxlength="40" value="${esc(e?.participants)}" placeholder="2, 6 à 10…"></label>
+        <label class="notref">Durée (min)<input type="number" name="minutes" min="0" max="600" value="${esc(e?.minutes)}"></label>
+        <label class="notref">Participants<input name="participants" maxlength="40" value="${esc(e?.participants)}" placeholder="2, 6 à 10…"></label>
       </div>
       ${tagsField('Mots-clés', e?.tags)}
       <fieldset><legend>Contenu</legend><div id="bl"></div>
@@ -517,7 +549,7 @@ function exerciseForm(e) {
           <button type="button" class="btn alt small" data-add="video">+ Vidéo YouTube</button>
           <input type="file" id="imgfile" accept="image/jpeg,image/png,image/webp,image/gif" hidden></div></fieldset>
       <p class="err" id="exerr" role="alert"></p>
-      <div class="acts"><button class="btn" id="ex-save">${e ? 'Enregistrer' : canEdit() ? 'Créer l’exercice' : 'Envoyer la proposition'}</button></div>
+      <div class="acts"><button class="btn" id="ex-save">${e?.status === 'rejected' && !canEdit() ? 'Renvoyer pour validation' : e ? 'Enregistrer' : canEdit() ? 'Créer la fiche' : 'Envoyer la proposition'}</button></div>
     </form></div>`;
   drawBlocks();
   $('#exf').onsubmit = ev => { ev.preventDefault(); saveExercise(ev.target, e); };
@@ -566,7 +598,7 @@ async function saveExercise(form, e) {
   try {
     const saved = await api(e ? '/exercises/' + e.id : '/exercises', { method: e ? 'PUT' : 'POST', body });
     lock = null;   // libéré par le serveur
-    toast(e ? 'Exercice enregistré' : saved.status === 'proposed' ? 'Proposition envoyée' : 'Exercice créé');
+    toast(saved.status === 'proposed' && e?.status !== 'proposed' ? 'Proposition envoyée' : e ? 'Fiche enregistrée' : 'Fiche créée');
     if (location.hash === '#exercice-' + saved.id) await renderExercise(saved.id); else location.hash = 'exercice-' + saved.id;
   } catch (err) { $('#exerr').textContent = err.message; btn.disabled = false; }
 }
@@ -669,8 +701,10 @@ const gcount = g => g.members.length + (g.leader_name ? 1 : 0);   // un chef sai
 const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
 
 function groupsHtml(l) {
+  // Groupes réservés aux participants confirmés.
   const placed = new Set(l.groups.flatMap(g => g.members.map(m => m.id)));
-  const loose = l.participants.filter(p => !placed.has(p.id));
+  const loose = l.participants.filter(p => p.status === 'confirmed' && !placed.has(p.id));
+  const confirmed = l.my_status === 'confirmed';
   const mine = l.groups.find(g => g.members.some(m => m.id === me.id));
   const moveTo = (p, gid) => `<select class="gmove" aria-label="Déplacer ${esc(p.name)} vers un groupe" ${p.id ? `data-user="${esc(p.id)}"` : `data-entry="${p.entry_id}"`}>
       <option value="">${p.id ? 'Sans groupe' : 'Retirer'}</option>${l.groups.map(g => `<option value="${g.id}" ${g.id === gid ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`;
@@ -679,7 +713,7 @@ function groupsHtml(l) {
       ${l.manage && l.groups.length ? moveTo(p, g?.id) : ''}</span>`;
   // Chef déjà dans le groupe : badge sur sa puce. Sinon (hors site, ou membre qui ne participe pas) : ligne en tête.
   const leader = g => g.members.some(m => m.id && m.id === g.leader_id) ? '' : g.leader_id ? `<div class="gleader${g.leader_in ? '' : ' alert'}">${avatar({ id: g.leader_id, name: g.leader, avatar: g.leader_avatar })}
-        <span>Chef : <b>${esc(g.leader)}</b>${g.leader_in ? '' : '<small>n’a pas indiqué participer à ce GN</small>'}</span></div>`
+        <span>Chef : <b>${esc(g.leader)}</b>${g.leader_in ? '' : '<small>n’a pas confirmé sa présence à ce GN</small>'}</span></div>`
     : g.leader_name ? `<div class="gleader"><span class="av hand" aria-hidden="true">✎</span><span>Chef : <b>${esc(g.leader_name)}</b><small>hors site</small></span></div>` : '';
   const card = g => `<section class="gcard" data-drop="${g.id}">
       <header><h4>${esc(g.name)}</h4><span class="gcount" aria-label="${plural(gcount(g), 'personne')}">${gcount(g)}</span>
@@ -688,15 +722,19 @@ function groupsHtml(l) {
       ${leader(g)}
       ${g.description ? `<p class="gdesc">${esc(g.description)}</p>` : ''}
       ${g.members.length ? `<div class="gpeople">${g.members.map(m => chip(m, g)).join('')}</div>` : leader(g) ? '' : '<p class="muted">Personne pour l’instant.</p>'}
-      ${l.my_status && (l.join || l.manage) ? (mine?.id === g.id ? '<button class="btn alt small" data-gjoin="">Quitter ce groupe</button>'
+      ${confirmed && (l.join || l.manage) ? (mine?.id === g.id ? '<button class="btn alt small" data-gjoin="">Quitter ce groupe</button>'
         : `<button class="btn ${mine ? 'alt ' : ''}small" data-gjoin="${g.id}">${mine ? 'Changer pour ce groupe' : 'Rejoindre'}</button>`) : ''}
       ${l.manage ? `<form class="gadd" data-gadd="${g.id}"><input name="name" maxlength="80" required placeholder="Nom du membre" aria-label="Ajouter un membre au groupe ${esc(g.name)}">
         <button class="btn alt small">Ajouter</button></form>` : ''}
     </section>`;
   const hint = !l.groups.length ? (l.manage ? 'Aucun groupe pour l’instant : crée le premier ci-dessous.' : 'Aucun groupe pour l’instant.')
-    : !l.my_status ? 'Indique ta participation pour entrer dans un groupe.'
-    : !l.join && !l.manage ? 'Les groupes de ce GN sont attribués par les référents.' : '';
+    : confirmed && !l.join && !l.manage ? 'Les groupes de ce GN sont attribués par les référents.' : '';
+  // Encart : on ne rejoint un groupe qu'après avoir confirmé sa présence.
+  const ask = !confirmed && l.group_mode !== 'referent' ? `<div class="callout"><div><b>${l.my_status ? 'Tu n’as pas encore confirmé ta présence.' : 'Tu n’as pas indiqué ta participation.'}</b>
+      Seuls les participants confirmés peuvent rejoindre un groupe.${l.my_status ? ` Ton statut actuel : ${PART[l.my_status].toLowerCase()}.` : ''}</div>
+      <button class="btn small" data-part="confirmed">Confirmer ma présence</button></div>` : '';
   return `<h3>Groupes · ${l.groups.length}</h3>
+    ${ask}
     ${canEdit() ? `<div class="seg gmode" role="group" aria-label="Qui organise les groupes">${Object.entries(GMODE).map(([k, v]) =>
       `<button class="${l.group_mode === k ? 'on' : ''}" data-gmode="${k}" aria-pressed="${l.group_mode === k}">${v}</button>`).join('')}</div>` : ''}
     ${hint ? `<p class="muted">${hint}</p>` : ''}
@@ -837,7 +875,10 @@ async function renderMembers(editPlace = null) {
     </tbody></table></div>
     ${me.role === 'admin' ? `<h3>Bot Discord</h3>
     <p class="muted">Salon où le bot annonce les entraînements à 7 jours. Les annonces déjà publiées restent dans leur salon.</p>
-    <div id="botchan" class="muted">Chargement des salons…</div>` : ''}
+    <div id="botchan" class="muted">Chargement des salons…</div>
+    <h3>Google Agenda</h3>
+    <p class="muted">Les séances sont copiées dans l’agenda Google de l’association à chaque création, modification ou suppression, et chaque jour par la tâche planifiée.</p>
+    <div id="gcal" class="muted">Chargement…</div>` : ''}
     <h3>Armes</h3>
     <p class="muted">Liste des armes pour lesquelles on attribue une maîtrise. Modifier un nom le change partout.</p>
     <div class="weapons">${weapons.map(w => `<input data-weapon="${w.id}" value="${esc(w.name)}" aria-label="Nom de l’arme" maxlength="60">`).join('')}</div>
@@ -851,7 +892,18 @@ async function renderMembers(editPlace = null) {
     try { await api('/weapons', { method: 'POST', body: { name: e.target.name.value } }); toast('Arme ajoutée'); await renderMembers(); }
     catch (err) { toast(err.message); }
   };
-  if (me.role === 'admin') renderBotChannel();
+  if (me.role === 'admin') { renderBotChannel(); renderCalendar(); }
+}
+
+const calState = c => !c.ready ? 'Non configuré : il manque les secrets GOOGLE_SERVICE_ACCOUNT et GOOGLE_CALENDAR_ID (voir le README).'
+  : c.pending ? `${c.pending} séance${c.pending > 1 ? 's' : ''} à copier dans l’agenda.` : 'Agenda à jour.';
+async function renderCalendar(c) {
+  const box = $('#gcal');
+  try {
+    c ??= await api('/calendar');
+    box.className = 'row';
+    box.innerHTML = `<span class="muted">${calState(c)}</span>${c.ready ? `<button class="btn alt small" id="gcal-sync"${c.pending ? '' : ' disabled'}>Synchroniser maintenant</button>` : ''}`;
+  } catch (err) { box.textContent = err.message; }
 }
 
 // Chargé à part : une erreur Discord n'empêche pas d'afficher la page Membres.
@@ -883,23 +935,43 @@ function placeForm(p) {
       ${p ? '<button type="button" class="btn alt small" data-placecancel>Annuler</button>' : ''}</div></form>`;
 }
 
+// ---------- niveaux ----------
+// ponytail: textes et illustrations provisoires (lorem ipsum, cadres vides) en attendant le contenu de l'association.
+const LOREM = ['Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.',
+  'Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.',
+  'Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.'];
+function renderLevels() {
+  main.dataset.view = 'niveaux';
+  main.innerHTML = `<div class="wrap narrow">
+    <div class="wk"><h2>Les niveaux</h2></div>
+    <p class="muted">${LOREM[0]}</p>
+    ${LEVEL.map((d, i) => `<section class="lvsec">
+      <div class="seal"><b>${i + 1}</b><div><h3>Niveau ${i + 1}</h3>${esc(d)}</div></div>
+      <div class="lvbody"><div>${LOREM.map(t => `<p>${t}</p>`).join('')}
+          <h4>Pour valider ce niveau</h4><ul>${LOREM.slice(0, 2 + (i % 2)).map(t => `<li>${t.split(',')[0]}.</li>`).join('')}</ul></div>
+        <figure class="ph" aria-label="Illustration à venir"><span>Illustration à venir</span></figure></div>
+    </section>`).join('')}
+  </div>`;
+}
+
 // ---------- profil ----------
 async function renderProfile(id) {
   const [u, weapons] = await Promise.all([api('/profiles/' + encodeURIComponent(id)), api('/weapons')]);
-  const own = u.id === me.id, edit = canEdit() && !own;
+  // Un admin gère aussi son propre niveau ; un référent non.
+  const own = u.id === me.id, edit = canEdit() && (!own || me.role === 'admin');
   const tierOf = wid => u.masteries.find(m => m.weapon_id === wid)?.tier || 0;
   const unlocked = u.level >= 3;
   main.dataset.view = 'profil';
   main.innerHTML = `<div class="wrap narrow">
     ${own ? '' : '<a href="#membres" class="back">← Tous les membres</a>'}
     <div class="seal"><b>${u.level || '–'}</b><div><h2 class="extitle">${esc(u.name)}</h2>
-      ${u.level ? `Niveau ${u.level} · ${esc(LEVEL[u.level - 1])}` : 'Niveau pas encore évalué par un référent.'}</div></div>
+      ${u.level ? `Niveau ${u.level} · ${esc(LEVEL[u.level - 1])}` : 'Niveau pas encore évalué par un référent.'} <a href="#niveaux">Voir les niveaux</a></div></div>
     ${edit ? `<form id="lf" class="lvform"><label>Niveau<select name="level"><option value="">Non évalué</option>
         ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${u.level === n ? 'selected' : ''}>Niveau ${n}</option>`).join('')}</select></label>
       <label>Commentaire (facultatif)<input name="comment" maxlength="500" placeholder="Ex. validé lors de l’entraînement du 5 janvier"></label>
       <button class="btn">Enregistrer le niveau</button></form>` : ''}
     <h3>Maîtrises d’arme</h3>
-    ${unlocked ? `<div class="masteries">${weapons.map(w => {
+    ${unlocked ? `<div class="masteries" data-uid="${esc(u.id)}">${weapons.map(w => {
         const t = tierOf(w.id);
         return `<div class="ms"><span>${esc(w.name)}</span>${edit
           ? `<select data-mastery="${w.id}" aria-label="Maîtrise ${esc(w.name)}">${TIER.map((l, i) => `<option value="${i}" ${t === i ? 'selected' : ''}>${l}</option>`).join('')}</select>`
@@ -1014,9 +1086,9 @@ document.addEventListener('click', async e => {
     if (el.dataset.go) return location.hash === '#' + el.dataset.go ? route() : void (location.hash = el.dataset.go);
     if (el.id === 'new-ex') { await loadCats(); return exerciseForm(null); }
     if (el.id === 'ex-del') {
-      if (!confirm('Supprimer définitivement cet exercice ? Les programmes qui le citent gardent son nom, sans le lien.')) return;
+      if (!confirm('Supprimer définitivement cette fiche ? Les programmes qui la citent gardent son nom, sans le lien.')) return;
       await api('/exercises/' + curEx.id, { method: 'DELETE', body: {} });
-      toast('Exercice supprimé');
+      toast('Fiche supprimée');
       return void (location.hash = 'exercices');
     }
     if (el.id === 'ex-edit') {
@@ -1026,9 +1098,12 @@ document.addEventListener('click', async e => {
     if (el.dataset.status) {
       el.disabled = true;
       await api(`/exercises/${curEx.id}/status`, { method: 'POST', body: { status: el.dataset.status } });
-      toast(el.dataset.status === 'validated' ? 'Exercice validé' : 'Proposition refusée');
+      toast('Fiche validée, l’auteur est prévenu');
       return await renderExercise(curEx.id);
     }
+    if (el.id === 'ex-refuse') { $('#rejf').hidden = false; return $('#rejf textarea').focus(); }
+    if (el.id === 'rejx') { $('#rejf').hidden = true; return; }
+    if (el.dataset.ktab) { exFilter.k = el.dataset.ktab; return drawExercises(); }
     if (el.dataset.add) {
       if (el.dataset.add === 'image') return $('#imgfile').click();
       blocks.push({ type: el.dataset.add, content: '' }); drawBlocks();
@@ -1040,6 +1115,13 @@ document.addEventListener('click', async e => {
       if (el.hasAttribute('data-brm')) blocks.splice(i, 1);
       else { const j = i + Number(el.dataset.bmv); if (j < 0 || j >= blocks.length) return; [blocks[i], blocks[j]] = [blocks[j], blocks[i]]; }
       return drawBlocks();
+    }
+    if (el.id === 'gcal-sync') {
+      el.disabled = true;
+      let c;
+      do { c = await api('/calendar/sync', { method: 'POST', body: {} }); $('#gcal span').textContent = calState(c); }
+      while (c.pending && $('#gcal-sync'));   // un lot par appel ; s'arrête si on quitte la page
+      toast('Agenda Google à jour'); return renderCalendar(c);
     }
     if (el.id === 'logout') { await api('/auth/logout', { method: 'POST', body: {} }); me = null; return renderLogin(); }
   } catch (err) { toast(err.message); el.disabled = false; }
@@ -1091,13 +1173,14 @@ document.addEventListener('input', e => {
   const bi = e.target.closest('.bitem');
   if (bi && e.target.dataset.bk) blocks[Number(bi.dataset.i)].content = e.target.value;
   if (e.target.id === 'gntag') { larpTag = e.target.value; drawLarps(); }
+  if (e.target.name === 'kind' && e.target.form?.id === 'exf') e.target.form.dataset.kind = e.target.value;
   if (['exq', 'exw', 'exl'].includes(e.target.id)) { exFilter[e.target.id.slice(2)] = e.target.value; drawExercises(); }
 });
 
 document.addEventListener('change', async e => {
   if (e.target.id === 'imgfile' && e.target.files[0]) { await uploadImage(e.target.files[0]); e.target.value = ''; return; }
   if (e.target.dataset.mastery) {
-    const id = location.hash.replace('#membre-', '');
+    const id = e.target.closest('[data-uid]').dataset.uid;
     try {
       await api(`/users/${encodeURIComponent(id)}/masteries/${e.target.dataset.mastery}`, { method: 'PUT', body: { tier: Number(e.target.value), comment: $('#lf')?.comment.value } });
       toast('Maîtrise enregistrée');
