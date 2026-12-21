@@ -319,6 +319,9 @@ async function renameWeapon({ env, me, body, params: [id] }) {
   if (await env.DB.prepare('SELECT 1 FROM weapons WHERE name = ? AND id <> ?').bind(name, id).first()) throw new Invalid('Cette arme existe déjà.');
   if (w.name !== name) await env.DB.batch([
     env.DB.prepare('UPDATE weapons SET name = ? WHERE id = ?').bind(name, id),
+    // Les catégories des exercices sont stockées par nom : on suit le renommage.
+    env.DB.prepare(`UPDATE exercises SET weapons = substr(replace(', ' || weapons || ', ', ', ' || ?1 || ', ', ', ' || ?2 || ', '), 3, length(weapons) - length(?1) + length(?2))
+      WHERE instr(', ' || weapons || ', ', ', ' || ?1 || ', ') > 0`).bind(w.name, name),
     auditStmt(env, me.id, 'arme', id, 'nom', w.name, name),
   ]);
   return listWeapons({ env });
@@ -717,12 +720,15 @@ const blockStmts = (env, idSql, blocks, id) => blocks.map((b, i) =>
   env.DB.prepare(`INSERT INTO exercise_blocks (exercise_id, position, type, content) VALUES (${idSql}, ?, ?, ?)`)
     .bind(...(id === undefined ? [] : [id]), i, b.type, b.content));
 const NEW_EX = '(SELECT max(id) FROM exercises)';
+// Un exercice supprimé ne rend jamais son id (historique, liens) : on part au-delà de tout id paru dans le journal.
+const NEXT_EX = `(SELECT max(coalesce((SELECT max(id) FROM exercises), 0),
+  coalesce((SELECT max(CAST(object_id AS INTEGER)) FROM audit_log WHERE object_type = 'exercice'), 0)) + 1)`;
 
 async function createExercise({ env, me, body }) {
   const e = cleanExercise(body), blocks = cleanBlocks(body.blocks);
   const status = canEdit(me) ? 'validated' : 'proposed';
   const [{ results: [{ id }] }] = await env.DB.batch([
-    env.DB.prepare('INSERT INTO exercises (title, weapons, level, minutes, participants, tags, status, author_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+    env.DB.prepare(`INSERT INTO exercises (id, title, weapons, level, minutes, participants, tags, status, author_id) VALUES (${NEXT_EX}, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
       .bind(e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, status, me.id),
     ...blockStmts(env, NEW_EX, blocks),
     env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'exercice', ${NEW_EX}, 'création', NULL, ?)`)
@@ -761,6 +767,23 @@ async function setExerciseStatus({ env, me, body, params: [id] }) {
   if (old.status !== body.status) await env.DB.batch([
     env.DB.prepare('UPDATE exercises SET status = ? WHERE id = ?').bind(body.status, id),
     auditStmt(env, me.id, 'exercice', id, 'statut', STATUS_LABEL[old.status], STATUS_LABEL[body.status]),
+  ]);
+  return json({ ok: true });
+}
+
+// Suppression définitive : référent, ou auteur d'une proposition (mêmes droits que la modification).
+// Les programmes gardent le libellé, sans lien vers la fiche ; le journal garde la trace (titre).
+async function deleteExercise({ env, me, params: [id] }) {
+  const e = await env.DB.prepare('SELECT title, status, author_id FROM exercises WHERE id = ?').bind(id).first();
+  if (!e || !canSee(me, e)) return fail(404, 'Exercice introuvable.');
+  if (!canModify(me, e)) throw new Denied('Seul un référent peut supprimer un exercice validé.');
+  await checkFree(env, me, 'exercise', id);
+  await env.DB.batch([
+    env.DB.prepare('UPDATE program_items SET exercise_id = NULL WHERE exercise_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM exercise_blocks WHERE exercise_id = ?').bind(id),
+    env.DB.prepare("DELETE FROM edit_locks WHERE object_type = 'exercise' AND object_id = ?").bind(Number(id)),
+    env.DB.prepare('DELETE FROM exercises WHERE id = ?').bind(id),
+    auditStmt(env, me.id, 'exercice', id, 'suppression', e.title, null),
   ]);
   return json({ ok: true });
 }
@@ -1178,5 +1201,6 @@ const ROUTES = [
   ['POST', /^\/exercises$/, createExercise],
   ['GET', /^\/exercises\/(\d+)$/, getExercise],
   ['PUT', /^\/exercises\/(\d+)$/, updateExercise],
+  ['DELETE', /^\/exercises\/(\d+)$/, deleteExercise],
   ['POST', /^\/exercises\/(\d+)\/status$/, setExerciseStatus],
 ];

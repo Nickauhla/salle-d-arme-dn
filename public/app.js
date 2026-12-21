@@ -5,7 +5,7 @@ const $ = s => document.querySelector(s);
 const main = $('#main'), sheet = $('#sheet');
 
 let me = null, users = null, cur = null, prog = [], histType = '';
-let exercises = null, exFilter = { q: '', w: '', l: '' }, curEx = null, blocks = [];
+let exercises = null, exFilter = { q: '', w: '', l: '' }, curEx = null, blocks = [], exCats = [];
 let larps = [], curLarp = null, places = null;
 
 // ---------- dates (heure locale) ----------
@@ -423,18 +423,20 @@ const KIND = { text: 'Fiche', image: 'Schéma', video: 'Vidéo' };
 const STATUS = { proposed: 'À valider', validated: 'Validé', rejected: 'Refusé' };
 const exMeta = e => [e.level && `niveau ${e.level} conseillé`, e.minutes && `${e.minutes} min`, e.participants && `${e.participants} participants`]
   .filter(Boolean).map(esc).join(' · ');
-const weaponsOf = list => [...new Set(list.flatMap(e => e.weapons ? e.weapons.split(', ') : []))].sort((a, b) => a.localeCompare(b));
+// Catégories : « Général » puis les armes de la page Membres, puis d'éventuels anciens libellés encore utilisés.
+const catsOf = (list, extra = []) => [...new Set(['Général', ...exCats, ...[...list, ...extra].flatMap(e => e.weapons ? e.weapons.split(', ') : [])])];
+const loadCats = async () => exCats = (await api('/weapons')).map(w => w.name);
 
 async function renderExercises() {
-  exercises = await api('/exercises');
-  const weapons = weaponsOf(exercises);
+  [exercises] = await Promise.all([api('/exercises'), loadCats()]);
+  const weapons = catsOf(exercises);
   main.dataset.view = 'exercices';
   main.innerHTML = `<div class="wrap">
     <div class="wk"><h2>Exercices</h2>
       <button class="btn small" id="new-ex">${canEdit() ? '+ Nouvel exercice' : '+ Proposer un exercice'}</button></div>
     <div class="tools">
-      <label>Rechercher<input type="search" id="exq" value="${esc(exFilter.q)}" placeholder="Titre, arme, mot-clé…"></label>
-      <label>Arme<select id="exw"><option value="">Toutes</option>${weapons.map(w => `<option ${w === exFilter.w ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label>
+      <label>Rechercher<input type="search" id="exq" value="${esc(exFilter.q)}" placeholder="Titre, catégorie, mot-clé…"></label>
+      <label>Catégorie<select id="exw"><option value="">Toutes</option>${weapons.map(w => `<option ${w === exFilter.w ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label>
       <label>Niveau<select id="exl"><option value="">Tous</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${String(n) === exFilter.l ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     </div>
     <div id="exlist"></div></div>`;
@@ -477,7 +479,8 @@ async function renderExercise(id) {
     ${e.can_modify || (canEdit() && e.status !== 'validated') ? `<div class="acts">
       ${e.can_modify ? '<button class="btn" id="ex-edit">Modifier</button>' : ''}
       ${canEdit() && e.status !== 'validated' ? '<button class="btn alt" data-status="validated">Valider</button>' : ''}
-      ${canEdit() && e.status === 'proposed' ? '<button class="btn warn" data-status="rejected">Refuser</button>' : ''}</div>` : ''}
+      ${canEdit() && e.status === 'proposed' ? '<button class="btn warn" data-status="rejected">Refuser</button>' : ''}
+      ${e.can_modify ? '<button class="btn alt" id="ex-del">Supprimer</button>' : ''}</div>` : ''}
     <article class="exbody">${e.blocks.map(blockHtml).join('') || '<p class="muted">Pas encore de contenu.</p>'}</article>
     <h3>Utilisé dans</h3>
     ${e.used_in.length ? `<ul class="used">${e.used_in.map(t => `<li><a href="#entrainement-${t.id}">${esc(t.title)}</a> — ${longDate(t.date)}</li>`).join('')}</ul>`
@@ -489,7 +492,7 @@ async function renderExercise(id) {
 
 function exerciseForm(e) {
   blocks = (e?.blocks || []).map(b => ({ ...b, content: b.type === 'video' ? `https://www.youtube.com/watch?v=${b.content}` : b.content }));
-  const known = weaponsOf(exercises || []);
+  const cats = catsOf([], e ? [e] : []), sel = new Set(e?.weapons ? e.weapons.split(', ') : []);
   api('/tags').then(t => tagPool = t, () => {});
   main.dataset.view = 'exercice-form';
   main.innerHTML = `<div class="wrap narrow">
@@ -498,8 +501,8 @@ function exerciseForm(e) {
     ${!e && !canEdit() ? '<p class="muted">Ta proposition sera visible par tous après validation par un référent.</p>' : ''}
     <form id="exf" novalidate>
       <label>Titre<input name="title" required maxlength="120" value="${esc(e?.title)}"></label>
-      <label>Armes concernées (séparées par des virgules)<input name="weapons" maxlength="200" value="${esc(e?.weapons)}" list="weapons-list" placeholder="Épée, Épée et bouclier…"></label>
-      <datalist id="weapons-list">${known.map(w => `<option value="${esc(w)}">`).join('')}</datalist>
+      <fieldset><legend>Catégories</legend><div class="checks">${cats.map(c =>
+        `<label><input type="checkbox" name="weapons" value="${esc(c)}" ${sel.has(c) ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div></fieldset>
       <div class="grid2">
         <label>Niveau conseillé<select name="level"><option value="">Tous niveaux</option>
           ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${e?.level === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -556,7 +559,8 @@ async function uploadImage(file) {
 }
 
 async function saveExercise(form, e) {
-  const body = { ...Object.fromEntries(new FormData(form)), blocks, lock_token: lock?.token };
+  const fd = new FormData(form);
+  const body = { ...Object.fromEntries(fd), weapons: fd.getAll('weapons').join(', '), blocks, lock_token: lock?.token };
   const btn = $('#ex-save'); btn.disabled = true;
   try {
     const saved = await api(e ? '/exercises/' + e.id : '/exercises', { method: e ? 'PUT' : 'POST', body });
@@ -1000,9 +1004,15 @@ document.addEventListener('click', async e => {
     }
     if (el.dataset.delgear) { await api('/gear/' + el.dataset.delgear, { method: 'DELETE', body: {} }); toast('Annonce retirée'); return await renderLarp(curLarp.id); }
     if (el.dataset.go) return location.hash === '#' + el.dataset.go ? route() : void (location.hash = el.dataset.go);
-    if (el.id === 'new-ex') return exerciseForm(null);
+    if (el.id === 'new-ex') { await loadCats(); return exerciseForm(null); }
+    if (el.id === 'ex-del') {
+      if (!confirm('Supprimer définitivement cet exercice ? Les programmes qui le citent gardent son nom, sans le lien.')) return;
+      await api('/exercises/' + curEx.id, { method: 'DELETE', body: {} });
+      toast('Exercice supprimé');
+      return void (location.hash = 'exercices');
+    }
     if (el.id === 'ex-edit') {
-      const id = curEx.id; exercises ??= await api('/exercises');
+      const id = curEx.id; exercises ??= await api('/exercises'); await loadCats();
       await takeLock('exercise', id); return exerciseForm(await api('/exercises/' + id));
     }
     if (el.dataset.status) {
