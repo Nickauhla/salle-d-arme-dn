@@ -29,7 +29,7 @@ Avec `DEV_LOGIN=1`, on se connecte sans Discord, sur localhost uniquement :
 
 1. Ouvrir https://discord.com/developers/applications → **New Application** → nom « La Salle d'Armes ».
 2. Onglet **OAuth2** : noter le **Client ID**. Cliquer **Reset Secret** et garder le **Client Secret** de côté (ne jamais le coller dans un chat).
-3. Toujours dans **OAuth2 → Redirects**, ajouter `https://salle-d-armes.pages.dev/api/auth/callback` (adapter si le nom du projet Pages diffère).
+3. Toujours dans **OAuth2 → Redirects**, ajouter `https://salle-d-arme-dn.pages.dev/api/auth/callback` (adapter si le nom du projet Pages diffère).
 4. Dans Discord : **Paramètres → Avancés → Mode développeur** activé. Clic droit sur le serveur de l'association → **Copier l'identifiant du serveur** (= `DISCORD_GUILD_ID`). Clic droit sur ton propre nom → **Copier l'identifiant** (= `ADMIN_IDS`).
 
 ### 2. Cloudflare
@@ -42,17 +42,18 @@ Copier le `database_id` affiché dans `wrangler.toml`, puis :
 
 ```powershell
 npm run db:init:prod
-npx wrangler pages project create salle-d-armes --production-branch main
 ```
+
+Projet Pages : tableau de bord Cloudflare → **Workers et Pages** → **Créer** → **Pages** → **Importer un dépôt Git** → `salle-d-arme-dn`, branche `main`, aucun préréglage, commande de build vide, répertoire de sortie `public`. La base D1 est liée par `wrangler.toml`.
 
 Secrets : chaque commande demande la valeur dans le terminal.
 
 ```powershell
-npx wrangler pages secret put DISCORD_CLIENT_ID --project-name salle-d-armes
-npx wrangler pages secret put DISCORD_CLIENT_SECRET --project-name salle-d-armes
-npx wrangler pages secret put DISCORD_GUILD_ID --project-name salle-d-armes
-npx wrangler pages secret put ADMIN_IDS --project-name salle-d-armes
-npx wrangler pages secret put SESSION_SECRET --project-name salle-d-armes
+npx wrangler pages secret put DISCORD_CLIENT_ID --project-name salle-d-arme-dn
+npx wrangler pages secret put DISCORD_CLIENT_SECRET --project-name salle-d-arme-dn
+npx wrangler pages secret put DISCORD_GUILD_ID --project-name salle-d-arme-dn
+npx wrangler pages secret put ADMIN_IDS --project-name salle-d-arme-dn
+npx wrangler pages secret put SESSION_SECRET --project-name salle-d-arme-dn
 ```
 Pour `SESSION_SECRET`, une longue valeur aléatoire, par exemple générée avec :
 ```powershell
@@ -62,8 +63,6 @@ Ne jamais définir `DEV_LOGIN` sur Cloudflare.
 
 ### 3. Déployer
 
-```powershell
-npx wrangler pages deploy
-```
+Chaque push sur `main` déploie le site sur https://salle-d-arme-dn.pages.dev. Après un changement de secret, il faut un nouveau déploiement (push, ou **Réessayer le déploiement** dans le tableau de bord).
 
 Le premier compte listé dans `ADMIN_IDS` devient administrateur à sa première connexion ; il nomme ensuite les référents depuis la page **Membres**.
