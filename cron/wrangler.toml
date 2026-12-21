@@ -1,0 +1,12 @@
+name = "salle-d-armes-cron"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = false   # pas d'adresse publique : le Worker ne fait que tourner sur son horaire
+
+# Tous les jours à 17 h UTC, soit 18 h à Paris en hiver et 19 h en été.
+[triggers]
+crons = ["0 17 * * *"]
+
+[vars]
+SITE_URL = "https://salle-d-arme-dn.pages.dev"
+# Secret : CRON_SECRET (même valeur que sur le projet Pages).

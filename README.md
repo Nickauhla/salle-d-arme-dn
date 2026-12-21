@@ -65,4 +65,20 @@ Ne jamais définir `DEV_LOGIN` sur Cloudflare.
 
 Chaque push sur `main` déploie le site sur https://salle-d-arme-dn.pages.dev. Après un changement de secret, il faut un nouveau déploiement (push, ou **Réessayer le déploiement** dans le tableau de bord).
 
+### 4. Bot Discord (inscriptions et rappels)
+
+1. Portail développeur → l'application → **Bot** → **Reset Token**. Enregistrer le jeton sur Cloudflare depuis le terminal (ne pas le coller dans un chat) :
+   `npx wrangler pages secret put DISCORD_BOT_TOKEN --project-name salle-d-arme-dn`
+2. **General Information** → copier la **Public Key** → secret `DISCORD_PUBLIC_KEY`.
+3. **OAuth2 → URL Generator** : cocher `bot`, puis les permissions *View Channels*, *Send Messages*, *Embed Links*, *Read Message History*. Ouvrir l'URL générée et inviter le bot sur le serveur.
+4. Clic droit sur le salon des annonces → **Copier l'identifiant du salon** → secret `DISCORD_CHANNEL_ID`.
+5. Redéployer, puis **General Information → Interactions Endpoint URL** : `https://salle-d-arme-dn.pages.dev/api/discord/interactions` → **Save** (Discord vérifie l'adresse).
+
+Tâche quotidienne (publication à 7 jours, rappels de la veille) : le Worker du dossier `cron/` appelle `/api/cron` chaque jour à 17 h UTC. Il partage le secret `CRON_SECRET` avec le projet Pages.
+
+```powershell
+npx wrangler deploy --config cron/wrangler.toml
+npx wrangler secret put CRON_SECRET --config cron/wrangler.toml
+```
+
 Le premier compte listé dans `ADMIN_IDS` devient administrateur à sa première connexion ; il nomme ensuite les référents depuis la page **Membres**.

@@ -1,8 +1,9 @@
 // API du site : toutes les routes /api/*.
 // Variables d'environnement : DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_GUILD_ID,
 // SESSION_SECRET, ADMIN_IDS (ids Discord séparés par des virgules), DEV_LOGIN (=1 en local seulement).
+// Bot (facultatif, désactivé si absent) : DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, DISCORD_PUBLIC_KEY, CRON_SECRET.
 import { Invalid, ROLES, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
-  cleanExercise, cleanBlocks, blocksText } from '../../src/lib.js';
+  cleanExercise, cleanBlocks, blocksText, parisDate, frDate, verifyDiscord, discordMessage, sameString } from '../../src/lib.js';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
@@ -16,14 +17,18 @@ const cookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Sec
 const FIELDS = ['title', 'theme', 'date', 'start_time', 'end_time', 'place', 'level', 'gear', 'cancelled'];
 const LABEL = { title: 'titre', theme: 'thématique', date: 'date', start_time: 'début', end_time: 'fin', place: 'lieu', level: 'niveau visé', gear: 'matériel', cancelled: 'annulé' };
 
-export async function onRequest({ request, env }) {
+export async function onRequest({ request, env, waitUntil }) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/api/, '');
   const method = request.method;
+  // Tâches Discord lancées après la réponse ; une erreur Discord ne fait jamais échouer l'action sur le site.
+  const bg = p => waitUntil(p.catch(e => console.error('discord', e)));
   try {
     if (path === '/auth/login') return login(url, env);
     if (path === '/auth/callback') return await callback(url, request, env);
     if (path === '/auth/dev') return await devLogin(url, env);
+    if (path === '/discord/interactions' && method === 'POST') return await interaction(request, env, url.origin, bg);
+    if (path === '/cron' && method === 'POST') return await cron(request, env, url.origin);
 
     // Les écritures exigent du JSON (ou une image brute) : un formulaire d'un autre site ne peut envoyer
     // ni l'un ni l'autre sans contrôle CORS.
@@ -37,7 +42,7 @@ export async function onRequest({ request, env }) {
     const body = method === 'GET' ? null : await request.json();
     for (const [m, re, fn] of ROUTES) {
       const match = m === method && path.match(re);
-      if (match) return await fn({ env, me, url, body, params: match.slice(1) });
+      if (match) return await fn({ env, me, url, body, params: match.slice(1), bg });
     }
     return fail(404, 'Introuvable.');
   } catch (e) {
@@ -92,11 +97,16 @@ async function callback(url, request, env) {
   if (!user?.id) return page(502, 'Impossible de lire ton profil Discord.');
   if (!Array.isArray(guilds) || !guilds.some(g => g.id === env.DISCORD_GUILD_ID)) return page(403, 'Ce site est réservé aux membres du serveur Discord de l’association.');
 
-  const admins = (env.ADMIN_IDS || '').split(',').map(s => s.trim());
-  await env.DB.prepare(`INSERT INTO users (id, name, avatar, role) VALUES (?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET name = excluded.name, avatar = excluded.avatar`)
-    .bind(user.id, user.global_name || user.username, user.avatar, admins.includes(user.id) ? 'admin' : 'member').run();
+  await upsertUser(env, user);
   return signIn(env, user.id);
+}
+
+// Crée ou met à jour le compte d'un utilisateur Discord (connexion au site ou clic sur un bouton du bot).
+function upsertUser(env, user) {
+  const admins = (env.ADMIN_IDS || '').split(',').map(s => s.trim());
+  return env.DB.prepare(`INSERT INTO users (id, name, avatar, role) VALUES (?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET name = excluded.name, avatar = excluded.avatar`)
+    .bind(user.id, user.global_name || user.username, user.avatar ?? null, admins.includes(user.id) ? 'admin' : 'member').run();
 }
 
 async function signIn(env, uid) {
@@ -158,11 +168,13 @@ async function attachLeads(env, trainings) {
   return trainings;
 }
 
-async function listTrainings({ env, url }) {
+async function listTrainings({ env, me, url }) {
   const from = url.searchParams.get('from'), to = url.searchParams.get('to');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(to || '')) throw new Invalid('Paramètres from et to attendus (AAAA-MM-JJ).');
-  const { results } = await env.DB.prepare('SELECT * FROM trainings WHERE date BETWEEN ? AND ? ORDER BY date, start_time, title')
-    .bind(from, to).all();
+  const { results } = await env.DB.prepare(
+    `SELECT t.*, (SELECT count(*) FROM registrations r WHERE r.training_id = t.id) AS reg_count,
+       EXISTS (SELECT 1 FROM registrations r WHERE r.training_id = t.id AND r.user_id = ?) AS registered
+     FROM trainings t WHERE t.date BETWEEN ? AND ? ORDER BY t.date, t.start_time, t.title`).bind(me.id, from, to).all();
   return json(await attachLeads(env, results));
 }
 
@@ -171,6 +183,8 @@ async function loadTraining(env, id) {
   if (!t) return null;
   const { results } = await env.DB.prepare('SELECT minutes, label, note, exercise_id FROM program_items WHERE training_id = ? ORDER BY position').bind(id).all();
   t.program = results;
+  t.registrants = (await env.DB.prepare(
+    `SELECT u.id, u.name, u.avatar FROM registrations r JOIN users u ON u.id = r.user_id WHERE r.training_id = ? ORDER BY r.created_at, u.name`).bind(id).all()).results;
   await attachLeads(env, [t]);
   return t;
 }
@@ -178,6 +192,8 @@ async function loadTraining(env, id) {
 async function getTraining({ env, me, params: [id] }) {
   const t = await loadTraining(env, id);
   if (!t) return fail(404, 'Entraînement introuvable.');
+  t.registered = t.registrants.some(r => r.id === me.id);
+  t.open = isOpen(t);
   if (canEdit(me)) {
     const { results } = await env.DB.prepare(
       `SELECT a.at, a.field, a.before, a.after, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
@@ -223,17 +239,18 @@ function insertTrainingStmts(env, me, t, program, leads, seriesSql = null) {
   return st;
 }
 
-async function createTraining({ env, me, body }) {
+async function createTraining({ env, me, body, url, bg }) {
   requireEdit(me);
   const t = cleanTraining(body), program = cleanProgram(body.program), leads = await validLeads(env, body.leads);
   await checkExercises(env, program);
   // Le batch D1 est une transaction : max(id) y désigne l'entraînement inséré juste avant.
   await env.DB.batch(insertTrainingStmts(env, me, t, program, leads));
   const { id } = await env.DB.prepare('SELECT max(id) AS id FROM trainings').first();
+  bg(publishPending(env, url.origin));
   return json(await loadTraining(env, id), 201);
 }
 
-async function createSeries({ env, me, body }) {
+async function createSeries({ env, me, body, url, bg }) {
   requireEdit(me);
   const dates = seriesDates(String(body.from || ''), String(body.to || ''), Number(body.weekday));
   if (!dates.length) throw new Invalid('Aucune séance dans cette période.');
@@ -244,10 +261,11 @@ async function createSeries({ env, me, body }) {
     .bind(Number(body.weekday), body.from, body.to, me.id)];
   for (const date of dates) st.push(...insertTrainingStmts(env, me, { ...base, date }, program, leads, '(SELECT max(id) FROM training_series)'));
   await env.DB.batch(st);
+  bg(publishPending(env, url.origin));
   return json({ created: dates.length, dates }, 201);
 }
 
-async function updateTraining({ env, me, body, params: [id] }) {
+async function updateTraining({ env, me, body, params: [id], url, bg }) {
   requireEdit(me);
   const old = await loadTraining(env, id);
   if (!old) return fail(404, 'Entraînement introuvable.');
@@ -273,8 +291,132 @@ async function updateTraining({ env, me, body, params: [id] }) {
     st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ? WHERE id = ?`)
       .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.cancelled, id));
     await env.DB.batch(st);
+    bg(syncTraining(env, url.origin, id).then(() => publishPending(env, url.origin)));
+    if (t.cancelled && !old.cancelled && old.registrants.length) bg(notifyCancel(env, old));
   }
   return json(await loadTraining(env, id));
+}
+
+// ---------- inscriptions ----------
+// Ouvert aux inscriptions : non annulé et pas encore passé (heure de Paris).
+const isOpen = t => !t.cancelled && t.date >= parisDate();
+
+// Inscrit ou désinscrit un membre, avec trace dans le journal. Renvoie un message d'erreur, ou null.
+async function setRegistration(env, user, id, going) {
+  const t = await env.DB.prepare('SELECT id, title, date, cancelled FROM trainings WHERE id = ?').bind(id).first();
+  if (!t) return 'Entraînement introuvable.';
+  if (!isOpen(t)) return t.cancelled ? 'Cette séance est annulée.' : 'Cette séance est passée.';
+  const was = await env.DB.prepare('SELECT 1 FROM registrations WHERE training_id = ? AND user_id = ?').bind(id, user.id).first();
+  if (!!was === going) return null;
+  await env.DB.batch([
+    going ? env.DB.prepare('INSERT INTO registrations (training_id, user_id) VALUES (?, ?)').bind(id, user.id)
+      : env.DB.prepare('DELETE FROM registrations WHERE training_id = ? AND user_id = ?').bind(id, user.id),
+    auditStmt(env, user.id, 'entraînement', id, going ? 'inscription' : 'désinscription', null, user.name),
+  ]);
+  return null;
+}
+
+async function register({ env, me, body, params: [id], url, bg }) {
+  const error = await setRegistration(env, me, Number(id), !!body?.going);
+  if (error) throw new Invalid(error);
+  bg(syncTraining(env, url.origin, id));
+  return json(await loadTraining(env, id));
+}
+
+// ---------- bot Discord ----------
+const botReady = env => env.DISCORD_BOT_TOKEN && env.DISCORD_CHANNEL_ID;
+
+async function discordApi(env, path, method = 'GET', body) {
+  const r = await fetch('https://discord.com/api/v10' + path, {
+    method, headers: { authorization: 'Bot ' + env.DISCORD_BOT_TOKEN, 'content-type': 'application/json' },
+    body: body && JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`Discord ${method} ${path} : ${r.status} ${await r.text()}`);
+  return r.status === 204 ? null : r.json();
+}
+
+// Met à jour le message Discord d'un entraînement, ou le publie s'il entre dans la fenêtre de 7 jours.
+async function syncTraining(env, origin, id) {
+  if (!botReady(env)) return;
+  const t = await loadTraining(env, id);
+  if (!t) return;
+  const msg = discordMessage(t, t.registrants, origin);
+  if (t.discord_message_id) return discordApi(env, `/channels/${env.DISCORD_CHANNEL_ID}/messages/${t.discord_message_id}`, 'PATCH', msg);
+  if (t.cancelled || t.date < parisDate() || t.date > parisDate(7)) return;
+  const sent = await discordApi(env, `/channels/${env.DISCORD_CHANNEL_ID}/messages`, 'POST', msg);
+  await env.DB.prepare('UPDATE trainings SET discord_message_id = ? WHERE id = ?').bind(sent.id, id).run();
+}
+
+// Publie les entraînements des 7 prochains jours pas encore annoncés (pas de rafale pour une série entière).
+async function publishPending(env, origin) {
+  if (!botReady(env)) return 0;
+  const { results } = await env.DB.prepare(
+    `SELECT id FROM trainings WHERE discord_message_id IS NULL AND cancelled = 0 AND date BETWEEN ? AND ? ORDER BY date, start_time`)
+    .bind(parisDate(), parisDate(7)).all();
+  for (const { id } of results) await syncTraining(env, origin, id);
+  return results.length;
+}
+
+const discordIds = users => users.map(u => u.id).filter(id => /^\d{17,20}$/.test(id));
+
+async function notifyCancel(env, t) {
+  if (!botReady(env)) return;
+  const ids = discordIds(t.registrants);
+  if (!ids.length) return;
+  await discordApi(env, `/channels/${env.DISCORD_CHANNEL_ID}/messages`, 'POST', {
+    content: `Séance annulée : **${t.title}**, ${frDate(t.date)} à ${t.start_time}. ${ids.map(id => `<@${id}>`).join(' ')}`,
+    allowed_mentions: { users: ids },
+  });
+}
+
+// Rappel en message privé, la veille, à chaque inscrit. Un membre aux MP fermés est simplement ignoré.
+async function sendReminders(env, origin) {
+  if (!env.DISCORD_BOT_TOKEN) return 0;
+  const { results } = await env.DB.prepare(
+    'SELECT id FROM trainings WHERE date = ? AND cancelled = 0 AND reminded_at IS NULL').bind(parisDate(1)).all();
+  let sent = 0;
+  for (const { id } of results) {
+    const t = await loadTraining(env, id);
+    for (const uid of discordIds(t.registrants)) {
+      try {
+        const dm = await discordApi(env, '/users/@me/channels', 'POST', { recipient_id: uid });
+        await discordApi(env, `/channels/${dm.id}/messages`, 'POST', {
+          content: `Rappel : **${t.title}** demain, ${frDate(t.date)}, ${t.start_time} – ${t.end_time}${t.place ? `, ${t.place}` : ''}.\n${origin}/#entrainement-${t.id}`,
+        });
+        sent++;
+      } catch (e) { console.error('rappel', uid, e.message); }
+    }
+    await env.DB.prepare("UPDATE trainings SET reminded_at = datetime('now') WHERE id = ?").bind(id).run();
+  }
+  return sent;
+}
+
+// Appelé chaque jour par le Worker planifié (dossier cron/).
+async function cron(request, env, origin) {
+  if (!env.CRON_SECRET || !sameString(request.headers.get('x-cron-secret') || '', env.CRON_SECRET)) return fail(403, 'Refusé.');
+  return json({ published: await publishPending(env, origin), reminders: await sendReminders(env, origin) });
+}
+
+// Clics sur les boutons du bot. Discord signe chaque requête (Ed25519).
+async function interaction(request, env, origin, bg) {
+  const body = await request.text();
+  const ok = await verifyDiscord(env.DISCORD_PUBLIC_KEY, request.headers.get('x-signature-ed25519'), request.headers.get('x-signature-timestamp'), body);
+  if (!ok) return new Response('Signature invalide.', { status: 401 });
+  const i = JSON.parse(body);
+  if (i.type === 1) return json({ type: 1 });   // PING de vérification
+  const reply = content => json({ type: 4, data: { content, flags: 64 } });   // réponse visible du seul cliqueur
+  const m = i.type === 3 && String(i.data?.custom_id).match(/^(join|leave):(\d+)$/);
+  if (!m) return reply('Action inconnue.');
+  if (i.guild_id !== env.DISCORD_GUILD_ID || !i.member?.user) return reply('Réservé aux membres du serveur de l’association.');
+  const user = i.member.user;
+  await upsertUser(env, user);
+  const me = await env.DB.prepare('SELECT id, name FROM users WHERE id = ?').bind(user.id).first();
+  const id = Number(m[2]), going = m[1] === 'join';
+  const error = await setRegistration(env, me, id, going);
+  if (error) return reply(error);
+  bg(syncTraining(env, origin, id));
+  const t = await env.DB.prepare('SELECT title, date FROM trainings WHERE id = ?').bind(id).first();
+  return reply(going ? `C’est noté : tu es inscrit à **${t.title}** (${frDate(t.date)}).` : `C’est noté : tu n’es plus inscrit à **${t.title}**.`);
 }
 
 // ---------- images (stockées dans D1, par morceaux) ----------
@@ -413,6 +555,7 @@ const ROUTES = [
   ['POST', /^\/trainings$/, createTraining],
   ['GET', /^\/trainings\/(\d+)$/, getTraining],
   ['PUT', /^\/trainings\/(\d+)$/, updateTraining],
+  ['POST', /^\/trainings\/(\d+)\/registration$/, register],
   ['POST', /^\/series$/, createSeries],
   ['GET', /^\/history$/, history],
   ['GET', /^\/images\/([0-9a-f-]{36})$/, getImage],

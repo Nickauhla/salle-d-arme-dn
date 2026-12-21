@@ -56,7 +56,12 @@ legend{font-size:15px;color:var(--mute);padding:0 4px}
 .dn span{font-size:14px;color:var(--mute)}
 .day.today .dn b{color:var(--red)}
 .ents{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
-.ent{text-align:left;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:14px 16px;cursor:pointer;transition:transform .15s,box-shadow .15s}
+.ent{background:var(--paper);border:1px solid var(--line);border-radius:4px;transition:transform .15s,box-shadow .15s;display:flex;flex-direction:column}
+.entopen{display:block;width:100%;text-align:left;background:none;border:0;padding:14px 16px 10px;cursor:pointer;flex:1}
+.entfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 16px 12px;border-top:1px dotted var(--line);font-size:14px;color:var(--mute)}
+.entfoot b{color:var(--lap);font-weight:700}
+.reg{align-items:center;margin:0 0 12px}
+.reg span{color:var(--lap);font-weight:500}
 .ent:hover{transform:translateY(-2px);box-shadow:0 8px 20px #6b4e1a1f}
 .ent .tm{font-size:14px;color:var(--mute)}
 .ent h3{font-size:25px;margin:2px 0 4px}

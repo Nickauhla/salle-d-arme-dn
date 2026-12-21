@@ -14,7 +14,7 @@ async function hmac(secret, data) {
   return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
 }
 
-function sameString(a, b) {
+export function sameString(a, b) {
   if (a.length !== b.length) return false;
   let x = 0;
   for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
@@ -143,6 +143,57 @@ export function diff(before, after, fields) {
   return fields
     .filter(f => String(before?.[f] ?? '') !== String(after?.[f] ?? ''))
     .map(f => [f, before?.[f] ?? null, after?.[f] ?? null]);
+}
+
+// ---------- dates (heure de Paris) ----------
+// Date du jour à Paris, décalée de offset jours : 'YYYY-MM-DD'.
+export function parisDate(offset = 0, now = new Date()) {
+  const d = new Date(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(now) + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + offset);
+  return d.toISOString().slice(0, 10);
+}
+export const frDate = date =>
+  new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(date + 'T12:00:00Z'));
+
+// ---------- Discord ----------
+const hexBytes = hex => new Uint8Array((String(hex).match(/../g) || []).map(h => parseInt(h, 16)));
+
+// Vérifie la signature Ed25519 d'une requête d'interaction Discord.
+export async function verifyDiscord(publicKeyHex, signatureHex, timestamp, body) {
+  if (!publicKeyHex || !/^[0-9a-f]{128}$/i.test(signatureHex || '') || !timestamp) return false;
+  try {
+    const key = await crypto.subtle.importKey('raw', hexBytes(publicKeyHex), { name: 'Ed25519' }, false, ['verify']);
+    return await crypto.subtle.verify('Ed25519', key, hexBytes(signatureHex), enc.encode(timestamp + body));
+  } catch { return false; }
+}
+
+// Message du bot pour un entraînement : embed + boutons d'inscription.
+export function discordMessage(t, registrants, origin) {
+  const url = `${origin}/#entrainement-${t.id}`;
+  const lines = [`**${frDate(t.date)}**, ${t.start_time} – ${t.end_time}${t.place ? ` · ${t.place}` : ''}`];
+  const sub = [t.theme, t.level && `niveau ${t.level} conseillé`].filter(Boolean).join(' · ');
+  if (sub) lines.push(sub);
+  lines.push(`Référents : ${t.leads?.length ? t.leads.map(l => l.name).join(', ') : 'à définir'}`);
+  const names = registrants.map(r => r.name);
+  let shown = names.slice(0, 40).join(', ') + (names.length > 40 ? ` et ${names.length - 40} autres` : '');
+  if (shown.length > 1024) shown = shown.slice(0, 1020) + '…';
+  return {
+    content: '',
+    embeds: [{
+      title: ((t.cancelled ? 'ANNULÉ — ' : '') + t.title).slice(0, 256), url,
+      color: t.cancelled ? 0x6b6257 : 0x23408e,
+      description: lines.join('\n'),
+      fields: [{ name: `Inscrits (${names.length})`, value: shown || 'Personne pour l’instant.' }],
+    }],
+    components: t.cancelled ? [] : [{
+      type: 1, components: [
+        { type: 2, style: 3, label: 'Je viens', custom_id: `join:${t.id}` },
+        { type: 2, style: 2, label: 'Je ne viens plus', custom_id: `leave:${t.id}` },
+        { type: 2, style: 5, label: 'Voir la fiche', url },
+      ],
+    }],
+    allowed_mentions: { parse: [] },
+  };
 }
 
 // ---------- séries ----------

@@ -77,13 +77,21 @@ const overlaps = (a, b) => a.id !== b.id && a.date === b.date && a.start_time < 
 function card(t, all) {
   const par = all.some(o => overlaps(t, o) && !o.cancelled) && !t.cancelled;
   const sub = [t.theme, t.level && `niveau ${t.level} conseillé`].filter(Boolean).map(esc).join(' · ');
-  return `<button class="ent${t.cancelled ? ' cancel' : ''}" data-open="${t.id}">
-    ${par ? '<span class="par">En parallèle</span>' : ''}
-    <div class="tm">${esc(t.start_time)} – ${esc(t.end_time)}${t.place ? ' · ' + esc(t.place) : ''}</div>
-    <h3>${esc(t.title)}</h3>${t.cancelled ? '<span class="tagc">Annulé</span>' : ''}
-    ${sub ? `<div class="th">${sub}</div>` : ''}
-    <div class="meta">${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : 'Référent à définir'}</div></button>`;
+  const n = t.reg_count;
+  return `<div class="ent${t.cancelled ? ' cancel' : ''}">
+    <button class="entopen" data-open="${t.id}">
+      ${par ? '<span class="par">En parallèle</span>' : ''}
+      <div class="tm">${esc(t.start_time)} – ${esc(t.end_time)}${t.place ? ' · ' + esc(t.place) : ''}</div>
+      <h3>${esc(t.title)}</h3>${t.cancelled ? '<span class="tagc">Annulé</span>' : ''}
+      ${sub ? `<div class="th">${sub}</div>` : ''}
+      <div class="meta">${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : 'Référent à définir'}</div></button>
+    <div class="entfoot"><span>${n ? `${n} inscrit${n > 1 ? 's' : ''}` : 'Aucun inscrit'}${t.registered ? ' · <b>dont toi</b>' : ''}</span>
+      ${regButton(t, t.registered)}</div></div>`;
 }
+
+const isOpen = t => !t.cancelled && t.date >= iso(new Date());
+const regButton = (t, registered) => isOpen(t)
+  ? `<button class="btn small${registered ? ' alt' : ''}" data-reg="${t.id}" data-going="${registered ? '' : '1'}">${registered ? 'Je ne viens plus' : 'Je viens'}</button>` : '';
 
 async function renderPlanning() {
   const end = addDays(weekStart, 6);
@@ -135,6 +143,9 @@ async function showTraining(id) {
       <button class="btn warn" id="toggle-cancel">${t.cancelled ? 'Rétablir la séance' : 'Annuler la séance'}</button></div>` : ''}
     <h3>Référents</h3>
     <div class="people">${t.leads.length ? t.leads.map(l => `<span>${avatar(l)}${esc(l.name)}</span>`).join('') : '<span class="muted">À définir</span>'}</div>
+    <h3>Inscrits · ${t.registrants.length}</h3>
+    ${t.open ? `<div class="acts reg">${regButton(t, t.registered)}${t.registered ? '<span>Tu es inscrit.</span>' : ''}</div>` : ''}
+    <div class="people">${t.registrants.map(r => `<span>${avatar(r)}${esc(r.name)}</span>`).join('') || '<span class="muted">Personne pour l’instant.</span>'}</div>
     <h3>Programme${total ? ` · ${total} min` : ''}</h3>
     ${t.program.length ? `<ol class="prog">${t.program.map(p => `<li><span class="d">${p.minutes}′</span>
       <div>${p.exercise_id ? `<a href="#exercice-${p.exercise_id}">${esc(p.label)}</a>` : esc(p.label)}${p.note ? `<small>${esc(p.note)}</small>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">Programme pas encore défini.</p>'}
@@ -425,6 +436,15 @@ document.addEventListener('click', async e => {
       if (el.hasAttribute('data-rm')) prog.splice(i, 1);
       else { const j = i + Number(el.dataset.mv); if (j < 0 || j >= prog.length) return; [prog[i], prog[j]] = [prog[j], prog[i]]; }
       return drawProg();
+    }
+    if (el.dataset.reg) {
+      el.disabled = true;
+      const going = !!el.dataset.going;
+      await api(`/trainings/${el.dataset.reg}/registration`, { method: 'POST', body: { going } });
+      toast(going ? 'Inscription enregistrée' : 'Désinscription enregistrée');
+      await renderPlanning();
+      if (cur?.id === Number(el.dataset.reg)) await showTraining(cur.id);
+      return;
     }
     if (el.dataset.go) return location.hash === '#' + el.dataset.go ? route() : void (location.hash = el.dataset.go);
     if (el.id === 'new-ex') return exerciseForm(null);
