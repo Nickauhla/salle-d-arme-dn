@@ -40,8 +40,30 @@ const avatar = u => u.avatar
   : `<span class="av" aria-hidden="true">${esc(initials(u.name))}</span>`;
 function toast(text) {
   const t = $('#toast'); t.textContent = text; t.classList.add('on');
-  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2500);
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), Math.max(2500, text.length * 60));
 }
+
+// ---------- verrous d'édition ----------
+// Un entraînement ou un GN existant n'est modifié que par un onglet à la fois ; le serveur refuse les autres.
+let lock = null;   // { path, token, at } : verrou détenu par cet onglet
+async function takeLock(type, id) {
+  releaseLock();
+  const path = `/locks/${type}/${id}`;
+  const { token } = await api(path, { method: 'POST', body: {} });
+  lock = { path, token, at: Date.now() };
+}
+function releaseLock(keepalive = false) {
+  if (!lock) return;
+  fetch('/api' + lock.path, { method: 'DELETE', keepalive, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: lock.token }) }).catch(() => {});
+  lock = null;
+}
+// Toute saisie prolonge le verrou (au plus une fois par minute) : il n'expire qu'après 15 minutes sans action.
+document.addEventListener('input', () => {
+  if (!lock || Date.now() - lock.at < 60_000) return;
+  lock.at = Date.now();
+  api(lock.path, { method: 'POST', body: { token: lock.token } }).catch(e => toast(e.message));
+});
+addEventListener('pagehide', () => releaseLock(true));
 const change = (b, a) => `${b != null ? `<q>${esc(b)}</q> → ` : ''}<q>${esc(a ?? '—')}</q>`;
 
 // ---------- navigation ----------
@@ -57,6 +79,7 @@ function nav(h) {
 async function route() {
   if (!me) return;
   const h = location.hash.slice(1) || 'planning';
+  releaseLock();
   nav(h);
   try {
     if (h === 'historique' && canEdit()) { closeSheet(false); return await renderHistory(); }
@@ -243,12 +266,14 @@ function openSheet(html) {
   sheet.querySelector('h2')?.focus({ preventScroll: true });
 }
 function closeSheet(updateHash = true) {
+  releaseLock();
   document.body.classList.remove('open');
   cur = null;
   if (updateHash && location.hash.startsWith('#entrainement')) location.hash = 'planning';
 }
 
 async function showTraining(id) {
+  releaseLock();
   const [t] = await Promise.all([api('/trainings/' + id), loadPlaces()]);
   cur = t;
   const total = t.program.reduce((a, p) => a + p.minutes, 0);
@@ -345,7 +370,8 @@ async function save(form, t, series) {
       closeSheet(); await renderPlanning();
       toast(`${r.created} séances créées`);
     } else if (t?.id) {
-      await api('/trainings/' + t.id, { method: 'PUT', body: { ...body, cancelled: t.cancelled } });
+      await api('/trainings/' + t.id, { method: 'PUT', body: { ...body, cancelled: t.cancelled, lock_token: lock?.token } });
+      lock = null;   // libéré par le serveur
       await renderPlanning(); await showTraining(t.id);
       toast('Modifications enregistrées');
     } else {
@@ -617,7 +643,8 @@ async function larpForm(l) {
   $('#lf2').onsubmit = async e => {
     e.preventDefault();
     try {
-      const saved = await api(l ? '/larps/' + l.id : '/larps', { method: l ? 'PUT' : 'POST', body: Object.fromEntries(new FormData(e.target)) });
+      const saved = await api(l ? '/larps/' + l.id : '/larps', { method: l ? 'PUT' : 'POST', body: { ...Object.fromEntries(new FormData(e.target)), lock_token: lock?.token } });
+      lock = null;   // libéré par le serveur
       toast(l ? 'GN enregistré' : 'GN créé');
       if (location.hash === '#gn-' + saved.id) await renderLarp(saved.id); else location.hash = 'gn-' + saved.id;
     } catch (err) { $('#lerr').textContent = err.message; }
@@ -743,11 +770,18 @@ document.addEventListener('click', async e => {
     }
     if (el.id === 'new-t') return await editForm(null);
     if (el.id === 'new-s') return await editForm(null, true);
-    if (el.id === 'edit') return await editForm(cur);
+    // Verrou d'abord, puis relecture : le formulaire part de la version à jour.
+    if (el.id === 'edit') { const id = cur.id; await takeLock('training', id); return await editForm(await api('/trainings/' + id)); }
     if (el.id === 'toggle-cancel') {
       el.disabled = true;
-      await api('/trainings/' + cur.id, { method: 'PUT', body: payload(cur, { cancelled: !cur.cancelled }) });
-      const id = cur.id; await renderPlanning(); await showTraining(id);
+      const id = cur.id;
+      await takeLock('training', id);
+      try {
+        const t = await api('/trainings/' + id);
+        await api('/trainings/' + id, { method: 'PUT', body: payload(t, { cancelled: !t.cancelled, lock_token: lock.token }) });
+        lock = null;
+      } finally { releaseLock(); }
+      await renderPlanning(); await showTraining(id);
       return toast('Séance mise à jour');
     }
     if (el.id === 'padd') { prog.push({ minutes: 15, label: '', note: '' }); drawProg(); return $('#pl .pitem:last-child [data-k=label]')?.focus(); }
@@ -768,7 +802,7 @@ document.addEventListener('click', async e => {
       return;
     }
     if (el.id === 'new-gn') return await larpForm(null);
-    if (el.id === 'gn-edit') return await larpForm(curLarp);
+    if (el.id === 'gn-edit') { const id = curLarp.id; await takeLock('larp', id); return await larpForm(await api('/larps/' + id)); }
     if (el.id === 'gn-train') return await editForm({ larp_id: curLarp.id, title: `Préparation ${curLarp.name}`.slice(0, 120), theme: 'Préparation GN' });
     if (el.dataset.part !== undefined) {
       await api(`/larps/${curLarp.id}/participation`, { method: 'PUT', body: { status: el.dataset.part } });

@@ -4,12 +4,13 @@
 // Bot (facultatif, désactivé si absent) : DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, DISCORD_PUBLIC_KEY, CRON_SECRET.
 import { Invalid, ROLES, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
   cleanExercise, cleanBlocks, blocksText, parisDate, frDate, verifyDiscord, discordMessage, sameString,
-  cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, cleanPlace, LARP_STATUS } from '../../src/lib.js';
+  cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, cleanPlace, LARP_STATUS, GROUP_MODES, cleanGroup } from '../../src/lib.js';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
 const fail = (status, error) => json({ error }, status);
 class Denied extends Error {}
+class Conflict extends Error {}
 
 const getCookie = (req, name) =>
   (req.headers.get('cookie') || '').split(/;\s*/).find(c => c.startsWith(name + '='))?.slice(name.length + 1);
@@ -49,6 +50,7 @@ export async function onRequest({ request, env, waitUntil }) {
   } catch (e) {
     if (e instanceof Invalid) return fail(400, e.message);
     if (e instanceof Denied) return fail(403, e.message || 'Action réservée aux référents.');
+    if (e instanceof Conflict) return fail(409, e.message);
     if (e instanceof SyntaxError) return fail(400, 'JSON invalide.');
     throw e;
   }
@@ -137,6 +139,50 @@ const auditStmt = (env, actor, type, id, field, before, after, comment = null) =
     .bind(actor, type, field, txt(before), txt(after), comment)
   : env.DB.prepare('INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after, comment) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .bind(actor, type, String(id), field, txt(before), txt(after), comment);
+
+// ---------- verrous d'édition ----------
+// Un entraînement ou un GN existant n'est modifiable que par le détenteur du verrou (jeton propre à l'onglet).
+// Le verrou expire 15 min après la dernière activité ; un verrou expiré reste valable tant que personne ne l'a repris.
+const LOCK_TABLE = { training: 'trainings', larp: 'larps' };
+const LOCK_TTL = "datetime('now', '-15 minutes')";
+const lockHolder = (env, type, id) => env.DB.prepare(
+  `SELECT l.token, l.user_id, l.at, l.at < ${LOCK_TTL} AS expired, u.name FROM edit_locks l JOIN users u ON u.id = l.user_id
+   WHERE l.object_type = ? AND l.object_id = ?`).bind(type, Number(id)).first();
+const lockedBy = h => new Conflict(`En cours de modification par ${h.name}. Réessaie plus tard (le verrou se libère au plus tard 15 minutes après sa dernière action).`);
+const lockLost = () => new Conflict('Ton verrou de modification n’est plus valable (15 minutes sans action, ou fiche ouverte ailleurs) : recharge la fiche avant de modifier.');
+
+// Prend le verrou (sans jeton) ou le prolonge (avec le jeton de l'onglet).
+async function takeLock({ env, me, body, params: [type, id] }) {
+  requireEdit(me);
+  if (!(await env.DB.prepare(`SELECT 1 FROM ${LOCK_TABLE[type]} WHERE id = ?`).bind(id).first())) return fail(404, 'Introuvable.');
+  if (body?.token) {
+    const r = await env.DB.prepare("UPDATE edit_locks SET at = datetime('now') WHERE object_type = ? AND object_id = ? AND token = ?")
+      .bind(type, Number(id), String(body.token)).run();
+    if (!r.meta.changes) throw lockLost();
+    return json({ token: body.token });
+  }
+  // Une seule requête : pas de fenêtre où deux personnes obtiendraient le même verrou.
+  // Le même membre peut reprendre son propre verrou (onglet fermé, autre appareil) : l'ancien onglet perd la main.
+  const token = crypto.randomUUID();
+  await env.DB.prepare(`INSERT INTO edit_locks (object_type, object_id, user_id, token) VALUES (?, ?, ?, ?)
+    ON CONFLICT(object_type, object_id) DO UPDATE SET user_id = excluded.user_id, token = excluded.token, at = excluded.at
+    WHERE edit_locks.user_id = excluded.user_id OR edit_locks.at < ${LOCK_TTL}`).bind(type, Number(id), me.id, token).run();
+  const h = await lockHolder(env, type, id);
+  if (h.token !== token) throw lockedBy(h);
+  return json({ token });
+}
+
+async function dropLock({ env, body, params: [type, id] }) {
+  await env.DB.prepare('DELETE FROM edit_locks WHERE object_type = ? AND object_id = ? AND token = ?').bind(type, Number(id), String(body?.token)).run();
+  return json({ ok: true });
+}
+
+// Avant d'enregistrer : le jeton doit être celui du verrou en place. Renvoie l'ordre qui libère le verrou.
+async function checkLock(env, type, id, token) {
+  const h = await lockHolder(env, type, id);
+  if (!h || h.token !== String(token)) throw h && !h.expired ? lockedBy(h) : lockLost();
+  return env.DB.prepare('DELETE FROM edit_locks WHERE object_type = ? AND object_id = ? AND token = ?').bind(type, Number(id), h.token);
+}
 
 // ---------- utilisateurs ----------
 async function listUsers({ env, me }) {
@@ -314,7 +360,7 @@ const programStmt = (env, trainingSql, p, i, id) =>
 function insertTrainingStmts(env, me, t, program, leads, seriesSql = null) {
   const st = [
     env.DB.prepare(`INSERT INTO trainings (title, theme, date, start_time, end_time, place, level, gear, larp_id, lat, lon, series_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${seriesSql || 'NULL'})`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${seriesSql || 'NULL'}) RETURNING id`)
       .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.larp_id, t.lat, t.lon),
     ...leads.map(l => env.DB.prepare(`INSERT INTO training_leads (training_id, user_id) VALUES (${NEW_ID}, ?)`).bind(l.id)),
     ...program.map((p, i) => programStmt(env, NEW_ID, p, i)),
@@ -329,8 +375,8 @@ async function createTraining({ env, me, body, url, bg }) {
   await checkExercises(env, program);
   await checkLarp(env, t.larp_id);
   // Le batch D1 est une transaction : max(id) y désigne l'entraînement inséré juste avant.
-  await env.DB.batch(insertTrainingStmts(env, me, t, program, leads));
-  const { id } = await env.DB.prepare('SELECT max(id) AS id FROM trainings').first();
+  // L'id vient de RETURNING : un max(id) relu après le batch pourrait être celui d'une création simultanée.
+  const [{ results: [{ id }] }] = await env.DB.batch(insertTrainingStmts(env, me, t, program, leads));
   bg(publishPending(env, url.origin));
   return json(await loadTraining(env, id), 201);
 }
@@ -355,6 +401,7 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
   requireEdit(me);
   const old = await loadTraining(env, id);
   if (!old) return fail(404, 'Entraînement introuvable.');
+  const unlock = await checkLock(env, 'training', id, body.lock_token);
   const t = { ...cleanTraining(body), cancelled: body.cancelled ? 1 : 0 };
   const program = cleanProgram(body.program), leads = await validLeads(env, body.leads);
   await checkExercises(env, program, old.program);
@@ -380,10 +427,10 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
   if (st.length || old.lat !== t.lat || old.lon !== t.lon) {
     st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ?, larp_id = ?, lat = ?, lon = ? WHERE id = ?`)
       .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.cancelled, t.larp_id, t.lat, t.lon, id));
-    await env.DB.batch(st);
+    await env.DB.batch([...st, unlock]);
     bg(syncTraining(env, url.origin, id).then(() => publishPending(env, url.origin)));
     if (t.cancelled && !old.cancelled && old.registrants.length) bg(notifyCancel(env, old));
-  }
+  } else await unlock.run();
   return json(await loadTraining(env, id));
 }
 
@@ -580,14 +627,13 @@ const NEW_EX = '(SELECT max(id) FROM exercises)';
 async function createExercise({ env, me, body }) {
   const e = cleanExercise(body), blocks = cleanBlocks(body.blocks);
   const status = canEdit(me) ? 'validated' : 'proposed';
-  await env.DB.batch([
-    env.DB.prepare('INSERT INTO exercises (title, weapons, level, minutes, participants, tags, status, author_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+  const [{ results: [{ id }] }] = await env.DB.batch([
+    env.DB.prepare('INSERT INTO exercises (title, weapons, level, minutes, participants, tags, status, author_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
       .bind(e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, status, me.id),
     ...blockStmts(env, NEW_EX, blocks),
     env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'exercice', ${NEW_EX}, 'création', NULL, ?)`)
       .bind(me.id, `${e.title} (${STATUS_LABEL[status]})`),
   ]);
-  const { id } = await env.DB.prepare('SELECT max(id) AS id FROM exercises').first();
   return json(await loadExercise(env, id), 201);
 }
 
@@ -666,6 +712,12 @@ async function loadLarp(env, id) {
   for (const c of l.carpools) c.passengers = passengers.filter(p => p.carpool_id === c.id).map(({ carpool_id, ...p }) => p);
   l.gear = await all(`SELECT g.id, g.kind, g.description, g.user_id, u.name FROM gear_offers g JOIN users u ON u.id = g.user_id
     WHERE g.larp_id = ? ORDER BY g.created_at`);
+  l.groups = await all(`SELECT g.id, g.name, g.description, g.leader_id, g.leader_name, u.name AS leader, u.avatar AS leader_avatar,
+      EXISTS (SELECT 1 FROM larp_participants p WHERE p.larp_id = g.larp_id AND p.user_id = g.leader_id) AS leader_in
+    FROM larp_groups g LEFT JOIN users u ON u.id = g.leader_id WHERE g.larp_id = ? ORDER BY g.name COLLATE NOCASE`);
+  const members = await all(`SELECT m.id AS entry_id, m.group_id, m.user_id AS id, coalesce(u.name, m.name) AS name, u.avatar, u.level
+    FROM larp_group_members m LEFT JOIN users u ON u.id = m.user_id WHERE m.larp_id = ? ORDER BY coalesce(u.name, m.name) COLLATE NOCASE`);
+  for (const g of l.groups) g.members = members.filter(m => m.group_id === g.id);
   return l;
 }
 
@@ -673,6 +725,9 @@ async function getLarp({ env, me, params: [id] }) {
   const l = await loadLarp(env, id);
   if (!l) return fail(404, 'GN introuvable.');
   l.my_status = l.participants.find(p => p.id === me.id)?.status || null;
+  Object.assign(l, await groupRights(env, me, id));
+  // Choix du chef de groupe parmi les membres du site.
+  if (l.manage) l.users = (await env.DB.prepare('SELECT id, name FROM users ORDER BY name COLLATE NOCASE').all()).results;
   if (canEdit(me)) l.history = (await env.DB.prepare(
     `SELECT a.at, a.field, a.before, a.after, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
      WHERE a.object_type = 'gn' AND a.object_id = ? ORDER BY a.id DESC LIMIT 100`).bind(String(id)).all()).results;
@@ -682,13 +737,12 @@ async function getLarp({ env, me, params: [id] }) {
 async function createLarp({ env, me, body }) {
   requireEdit(me);
   const l = cleanLarp(body);
-  await env.DB.batch([
-    env.DB.prepare('INSERT INTO larps (name, start_date, end_date, place, url, description, tags, lat, lon, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  const [{ results: [{ id }] }] = await env.DB.batch([
+    env.DB.prepare('INSERT INTO larps (name, start_date, end_date, place, url, description, tags, lat, lon, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
       .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, l.tags, l.lat, l.lon, me.id),
     env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'gn', (SELECT max(id) FROM larps), 'création', NULL, ?)`)
       .bind(me.id, `${l.name} · ${l.start_date}`),
   ]);
-  const { id } = await env.DB.prepare('SELECT max(id) AS id FROM larps').first();
   return json(await loadLarp(env, id), 201);
 }
 
@@ -696,12 +750,14 @@ async function updateLarp({ env, me, body, params: [id] }) {
   requireEdit(me);
   const old = await env.DB.prepare('SELECT * FROM larps WHERE id = ?').bind(id).first();
   if (!old) return fail(404, 'GN introuvable.');
+  const unlock = await checkLock(env, 'larp', id, body.lock_token);
   const l = cleanLarp(body);
   const st = diff(old, l, LARP_FIELDS).map(([f, b, a]) => auditStmt(env, me.id, 'gn', id, LARP_LABEL[f],
     f === 'description' ? `${String(b).length} caractères` : b, f === 'description' ? `${a.length} caractères` : a));
   if (st.length || old.lat !== l.lat || old.lon !== l.lon) await env.DB.batch([
     env.DB.prepare('UPDATE larps SET name = ?, start_date = ?, end_date = ?, place = ?, url = ?, description = ?, tags = ?, lat = ?, lon = ? WHERE id = ?')
-      .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, l.tags, l.lat, l.lon, id), ...st]);
+      .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, l.tags, l.lat, l.lon, id), ...st, unlock]);
+  else await unlock.run();
   return json(await loadLarp(env, id));
 }
 
@@ -714,6 +770,9 @@ async function setParticipation({ env, me, body, params: [id] }) {
     status ? env.DB.prepare(`INSERT INTO larp_participants (larp_id, user_id, status) VALUES (?, ?, ?)
                ON CONFLICT(larp_id, user_id) DO UPDATE SET status = excluded.status, updated_at = datetime('now')`).bind(id, me.id, status)
       : env.DB.prepare('DELETE FROM larp_participants WHERE larp_id = ? AND user_id = ?').bind(id, me.id),
+    status ? env.DB.prepare(`INSERT INTO larp_group_members (larp_id, group_id, user_id)
+               SELECT larp_id, id, ?1 FROM larp_groups WHERE larp_id = ?2 AND leader_id = ?1 LIMIT 1 ON CONFLICT(larp_id, user_id) DO NOTHING`).bind(me.id, Number(id))
+      : env.DB.prepare('DELETE FROM larp_group_members WHERE larp_id = ? AND user_id = ?').bind(id, me.id),
     auditStmt(env, me.id, 'gn', id, `participation de ${me.name}`, LARP_STATUS_LABEL[old] || 'non', LARP_STATUS_LABEL[status] || 'non'),
   ]);
   return json(await loadLarp(env, id));
@@ -768,6 +827,117 @@ async function deleteGear({ env, me, params: [gid] }) {
   if (g.user_id !== me.id && !canEdit(me)) throw new Denied('Seul son auteur peut retirer cette annonce.');
   await env.DB.prepare('DELETE FROM gear_offers WHERE id = ?').bind(gid).run();
   return json(await loadLarp(env, g.larp_id));
+}
+
+// ---------- groupes de GN ----------
+// manage : créer, modifier, supprimer des groupes, placer n'importe qui ; join : choisir son propre groupe.
+// Seuls les participants (et les noms saisis à la main) entrent dans un groupe.
+// ponytail: pas de verrou d'édition sur les groupes, la dernière écriture gagne ; ajouter un verrou si des conflits apparaissent.
+const GROUP_MODE_LABEL = { referent: 'référents seulement', join: 'chacun choisit son groupe', open: 'ouvert à tous' };
+
+async function groupRights(env, me, larpId) {
+  const l = await env.DB.prepare(`SELECT group_mode, EXISTS (SELECT 1 FROM larp_participants WHERE larp_id = larps.id AND user_id = ?) AS mine
+    FROM larps WHERE id = ?`).bind(me.id, larpId).first();
+  if (!l) throw new Invalid('GN inconnu.');
+  return { manage: canEdit(me) || (l.group_mode === 'open' && !!l.mine), join: !!l.mine && l.group_mode !== 'referent' };
+}
+const requireManage = r => { if (!r.manage) throw new Denied('Seuls les référents peuvent organiser les groupes de ce GN.'); };
+const groupOf = (env, larpId, gid) => env.DB.prepare('SELECT * FROM larp_groups WHERE id = ? AND larp_id = ?').bind(gid, larpId).first();
+const isParticipant = (env, larpId, uid) => env.DB.prepare('SELECT 1 FROM larp_participants WHERE larp_id = ? AND user_id = ?').bind(larpId, uid).first();
+// Le chef membre du site est placé dans son groupe s'il participe. Sans gid (création), le groupe est le dernier inséré.
+const placeLeader = (env, larpId, gid, uid) => env.DB.prepare(`INSERT INTO larp_group_members (larp_id, group_id, user_id)
+  SELECT ?1, coalesce(?2, (SELECT max(id) FROM larp_groups)), ?3 WHERE EXISTS (SELECT 1 FROM larp_participants WHERE larp_id = ?1 AND user_id = ?3)
+  ON CONFLICT(larp_id, user_id) DO UPDATE SET group_id = excluded.group_id`).bind(larpId, gid, uid);
+
+async function setGroupMode({ env, me, body, params: [id] }) {
+  requireEdit(me);
+  if (!GROUP_MODES.includes(body?.mode)) throw new Invalid('Mode inconnu.');
+  const old = await env.DB.prepare('SELECT group_mode FROM larps WHERE id = ?').bind(id).first();
+  if (!old) return fail(404, 'GN introuvable.');
+  if (old.group_mode !== body.mode) await env.DB.batch([
+    env.DB.prepare('UPDATE larps SET group_mode = ? WHERE id = ?').bind(body.mode, id),
+    auditStmt(env, me.id, 'gn', id, 'groupes', GROUP_MODE_LABEL[old.group_mode], GROUP_MODE_LABEL[body.mode]),
+  ]);
+  return json({ ok: true });
+}
+
+async function saveGroup({ env, me, body, params: [id, gid] }) {
+  const larpId = Number(id);
+  requireManage(await groupRights(env, me, larpId));
+  const g = cleanGroup(body);
+  if (g.leader_id && !(await env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(g.leader_id).first())) throw new Invalid('Chef de groupe inconnu.');
+  const old = gid ? await groupOf(env, larpId, gid) : null;
+  if (gid && !old) return fail(404, 'Groupe introuvable.');
+  const st = old ? [
+    env.DB.prepare('UPDATE larp_groups SET name = ?, description = ?, leader_id = ?, leader_name = ? WHERE id = ?').bind(g.name, g.description, g.leader_id, g.leader_name, gid),
+    ...(old.name !== g.name ? [auditStmt(env, me.id, 'gn', larpId, 'groupe renommé', old.name, g.name)] : []),
+  ] : [
+    env.DB.prepare('INSERT INTO larp_groups (larp_id, name, description, leader_id, leader_name) VALUES (?, ?, ?, ?, ?)').bind(larpId, g.name, g.description, g.leader_id, g.leader_name),
+    auditStmt(env, me.id, 'gn', larpId, 'groupe créé', null, g.name),
+  ];
+  if (g.leader_id && g.leader_id !== old?.leader_id) st.push(placeLeader(env, larpId, gid ?? null, g.leader_id));
+  await env.DB.batch(st);
+  return json({ ok: true }, gid ? 200 : 201);
+}
+
+async function deleteGroup({ env, me, params: [id, gid] }) {
+  const larpId = Number(id);
+  requireManage(await groupRights(env, me, larpId));
+  const old = await groupOf(env, larpId, gid);
+  if (!old) return fail(404, 'Groupe introuvable.');
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM larp_group_members WHERE group_id = ?').bind(gid),
+    env.DB.prepare('DELETE FROM larp_groups WHERE id = ?').bind(gid),
+    auditStmt(env, me.id, 'gn', larpId, 'groupe supprimé', old.name, null),
+  ]);
+  return json({ ok: true });
+}
+
+// Place une personne (user_id) ou une saisie manuelle (entry_id) dans un groupe ; group_id vide = hors groupe.
+async function placePerson({ env, me, body, params: [id] }) {
+  const larpId = Number(id), r = await groupRights(env, me, larpId);
+  const gid = body?.group_id ? Number(body.group_id) : null;
+  const to = gid ? await groupOf(env, larpId, gid) : null;
+  if (gid && !to) throw new Invalid('Groupe inconnu.');
+  if (body?.entry_id) {
+    requireManage(r);
+    const e = await env.DB.prepare('SELECT m.id, m.name, g.name AS grp FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.id = ? AND m.larp_id = ? AND m.user_id IS NULL')
+      .bind(body.entry_id, larpId).first();
+    if (!e) return fail(404, 'Personne introuvable.');
+    await env.DB.batch([
+      gid ? env.DB.prepare('UPDATE larp_group_members SET group_id = ? WHERE id = ?').bind(gid, e.id) : env.DB.prepare('DELETE FROM larp_group_members WHERE id = ?').bind(e.id),
+      auditStmt(env, me.id, 'gn', larpId, `groupe de ${e.name}`, e.grp, to?.name ?? null),
+    ]);
+    return json({ ok: true });
+  }
+  const uid = String(body?.user_id || '');
+  if (uid === me.id ? !(r.join || r.manage) : !r.manage) throw new Denied(uid === me.id ? 'Les groupes de ce GN sont attribués par les référents.' : 'Seuls les référents peuvent placer les autres participants.');
+  const u = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(uid).first();
+  if (!u || !(await isParticipant(env, larpId, uid))) throw new Invalid('Seuls les participants du GN peuvent être placés dans un groupe.');
+  const from = await env.DB.prepare('SELECT g.name FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.larp_id = ? AND m.user_id = ?').bind(larpId, uid).first();
+  if ((from?.name ?? null) === (to?.name ?? null)) return json({ ok: true });
+  await env.DB.batch([
+    gid ? env.DB.prepare(`INSERT INTO larp_group_members (larp_id, group_id, user_id) VALUES (?, ?, ?)
+            ON CONFLICT(larp_id, user_id) DO UPDATE SET group_id = excluded.group_id`).bind(larpId, gid, uid)
+      : env.DB.prepare('DELETE FROM larp_group_members WHERE larp_id = ? AND user_id = ?').bind(larpId, uid),
+    auditStmt(env, me.id, 'gn', larpId, `groupe de ${u.name}`, from?.name ?? null, to?.name ?? null),
+  ]);
+  return json({ ok: true });
+}
+
+// Personne saisie à la main (hors site), directement dans un groupe.
+async function addGroupPerson({ env, me, body, params: [id, gid] }) {
+  const larpId = Number(id);
+  requireManage(await groupRights(env, me, larpId));
+  const g = await groupOf(env, larpId, gid);
+  if (!g) return fail(404, 'Groupe introuvable.');
+  const name = String(body?.name ?? '').trim().slice(0, 80);
+  if (!name) throw new Invalid('Indique un nom.');
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO larp_group_members (larp_id, group_id, name) VALUES (?, ?, ?)').bind(larpId, gid, name),
+    auditStmt(env, me.id, 'gn', larpId, `groupe de ${name}`, null, g.name),
+  ]);
+  return json({ ok: true }, 201);
 }
 
 // ---------- lieux ----------
@@ -841,6 +1011,8 @@ const ROUTES = [
   ['PUT', /^\/users\/([\w-]+)\/level$/, setLevel],
   ['PUT', /^\/users\/([\w-]+)\/masteries\/(\d+)$/, setMastery],
   ['GET', /^\/tags$/, listTags],
+  ['POST', /^\/locks\/(training|larp)\/(\d+)$/, takeLock],
+  ['DELETE', /^\/locks\/(training|larp)\/(\d+)$/, dropLock],
   ['GET', /^\/larps$/, listLarps],
   ['POST', /^\/larps$/, createLarp],
   ['GET', /^\/larps\/(\d+)$/, getLarp],
@@ -851,6 +1023,12 @@ const ROUTES = [
   ['POST', /^\/carpools\/(\d+)\/seat$/, setSeat],
   ['POST', /^\/larps\/(\d+)\/gear$/, addGear],
   ['DELETE', /^\/gear\/(\d+)$/, deleteGear],
+  ['PUT', /^\/larps\/(\d+)\/group-mode$/, setGroupMode],
+  ['POST', /^\/larps\/(\d+)\/groups$/, saveGroup],
+  ['PUT', /^\/larps\/(\d+)\/groups\/(\d+)$/, saveGroup],
+  ['DELETE', /^\/larps\/(\d+)\/groups\/(\d+)$/, deleteGroup],
+  ['POST', /^\/larps\/(\d+)\/groups\/(\d+)\/people$/, addGroupPerson],
+  ['PUT', /^\/larps\/(\d+)\/placement$/, placePerson],
   ['GET', /^\/places$/, listPlaces],
   ['POST', /^\/places$/, savePlace],
   ['PUT', /^\/places\/(\d+)$/, savePlace],
