@@ -184,6 +184,47 @@ async function checkLock(env, type, id, token) {
   return env.DB.prepare('DELETE FROM edit_locks WHERE object_type = ? AND object_id = ? AND token = ?').bind(type, Number(id), h.token);
 }
 
+// ---------- notifications ----------
+// Ordre d'insertion à glisser dans un batch. Personne n'est notifié de sa propre action.
+const notify = (env, me, uid, text, link) => uid && uid !== me.id
+  ? [env.DB.prepare('INSERT INTO notifications (user_id, text, link) VALUES (?, ?, ?)').bind(uid, text, link)] : [];
+
+async function listNotifications({ env, me }) {
+  const { results } = await env.DB.prepare(
+    'SELECT id, text, link, created_at, read_at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 30').bind(me.id).all();
+  const { n } = await env.DB.prepare('SELECT count(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL').bind(me.id).first();
+  return json({ unread: n, items: results });
+}
+
+// Sans id : tout marquer comme lu.
+async function readNotifications({ env, me, params: [id] }) {
+  await env.DB.prepare(`UPDATE notifications SET read_at = datetime('now') WHERE user_id = ? AND read_at IS NULL${id ? ' AND id = ?' : ''}`)
+    .bind(...(id ? [me.id, Number(id)] : [me.id])).run();
+  return listNotifications({ env, me });
+}
+
+// Récapitulatif quotidien en MP : les notifications non lues pas encore signalées. MP fermés : ignoré.
+async function sendDigests(env, origin) {
+  if (!env.DISCORD_BOT_TOKEN) return 0;
+  const { results } = await env.DB.prepare(
+    'SELECT id, user_id, text FROM notifications WHERE read_at IS NULL AND sent_at IS NULL ORDER BY id').all();
+  const byUser = Map.groupBy(results, n => n.user_id);
+  let sent = 0;
+  for (const [uid, list] of byUser) {
+    if (discordIds([{ id: uid }]).length) try {
+      const dm = await discordApi(env, '/users/@me/channels', 'POST', { recipient_id: uid });
+      const lines = list.slice(-10).map(n => `• ${n.text}`).join('\n');
+      await discordApi(env, `/channels/${dm.id}/messages`, 'POST', {
+        content: `${list.length} nouvelle${list.length > 1 ? 's' : ''} notification${list.length > 1 ? 's' : ''} sur La Salle d’Armes :\n${lines}${list.length > 10 ? '\n…' : ''}\n${origin}`,
+      });
+      sent++;
+    } catch (e) { console.error('récap', uid, e.message); }
+    await env.DB.prepare("UPDATE notifications SET sent_at = datetime('now') WHERE user_id = ? AND sent_at IS NULL AND id <= ?")
+      .bind(uid, list.at(-1).id).run();
+  }
+  return sent;
+}
+
 // ---------- utilisateurs ----------
 async function listUsers({ env, me }) {
   requireEdit(me);
@@ -531,7 +572,7 @@ async function sendReminders(env, origin) {
 // Appelé chaque jour par le Worker planifié (dossier cron/).
 async function cron(request, env, origin) {
   if (!env.CRON_SECRET || !sameString(request.headers.get('x-cron-secret') || '', env.CRON_SECRET)) return fail(403, 'Refusé.');
-  return json({ published: await publishPending(env, origin), reminders: await sendReminders(env, origin) });
+  return json({ published: await publishPending(env, origin), reminders: await sendReminders(env, origin), digests: await sendDigests(env, origin) });
 }
 
 // Clics sur les boutons du bot. Discord signe chaque requête (Ed25519).
@@ -742,6 +783,8 @@ async function createLarp({ env, me, body }) {
       .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, l.tags, l.lat, l.lon, me.id),
     env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'gn', (SELECT max(id) FROM larps), 'création', NULL, ?)`)
       .bind(me.id, `${l.name} · ${l.start_date}`),
+    env.DB.prepare(`INSERT INTO notifications (user_id, text, link) SELECT id, ?, 'gn-' || (SELECT max(id) FROM larps) FROM users WHERE id <> ?`)
+      .bind(`Nouveau GN : ${l.name}, ${frDate(l.start_date)}.`, me.id),
   ]);
   return json(await loadLarp(env, id), 201);
 }
@@ -764,9 +807,14 @@ async function updateLarp({ env, me, body, params: [id] }) {
 async function setParticipation({ env, me, body, params: [id] }) {
   const status = body?.status || null;
   if (status && !LARP_STATUS.includes(status)) throw new Invalid('Statut inconnu.');
-  await checkLarp(env, Number(id));
+  const larp = await env.DB.prepare('SELECT name, created_by FROM larps WHERE id = ?').bind(id).first();
+  if (!larp) throw new Invalid('GN inconnu.');
   const old = (await env.DB.prepare('SELECT status FROM larp_participants WHERE larp_id = ? AND user_id = ?').bind(id, me.id).first())?.status || null;
   if (old !== status) await env.DB.batch([
+    ...(status ? [] : [env.DB.prepare(`INSERT INTO notifications (user_id, text, link)
+      SELECT g.leader_id, ?3 || ' a quitté ton groupe ' || g.name || ' (' || ?4 || ').', 'gn-' || ?1
+      FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.larp_id = ?1 AND m.user_id = ?2 AND g.leader_id <> ?2`)
+      .bind(Number(id), me.id, me.name, larp.name)]),
     status ? env.DB.prepare(`INSERT INTO larp_participants (larp_id, user_id, status) VALUES (?, ?, ?)
                ON CONFLICT(larp_id, user_id) DO UPDATE SET status = excluded.status, updated_at = datetime('now')`).bind(id, me.id, status)
       : env.DB.prepare('DELETE FROM larp_participants WHERE larp_id = ? AND user_id = ?').bind(id, me.id),
@@ -774,6 +822,7 @@ async function setParticipation({ env, me, body, params: [id] }) {
                SELECT larp_id, id, ?1 FROM larp_groups WHERE larp_id = ?2 AND leader_id = ?1 LIMIT 1 ON CONFLICT(larp_id, user_id) DO NOTHING`).bind(me.id, Number(id))
       : env.DB.prepare('DELETE FROM larp_group_members WHERE larp_id = ? AND user_id = ?').bind(id, me.id),
     auditStmt(env, me.id, 'gn', id, `participation de ${me.name}`, LARP_STATUS_LABEL[old] || 'non', LARP_STATUS_LABEL[status] || 'non'),
+    ...notify(env, me, larp.created_by, status ? `${me.name} participe à ${larp.name} (${LARP_STATUS_LABEL[status]}).` : `${me.name} ne participe plus à ${larp.name}.`, `gn-${id}`),
   ]);
   return json(await loadLarp(env, id));
 }
@@ -848,6 +897,7 @@ const isParticipant = (env, larpId, uid) => env.DB.prepare('SELECT 1 FROM larp_p
 const placeLeader = (env, larpId, gid, uid) => env.DB.prepare(`INSERT INTO larp_group_members (larp_id, group_id, user_id)
   SELECT ?1, coalesce(?2, (SELECT max(id) FROM larp_groups)), ?3 WHERE EXISTS (SELECT 1 FROM larp_participants WHERE larp_id = ?1 AND user_id = ?3)
   ON CONFLICT(larp_id, user_id) DO UPDATE SET group_id = excluded.group_id`).bind(larpId, gid, uid);
+const larpName = async (env, id) => (await env.DB.prepare('SELECT name FROM larps WHERE id = ?').bind(id).first())?.name;
 
 async function setGroupMode({ env, me, body, params: [id] }) {
   requireEdit(me);
@@ -876,6 +926,11 @@ async function saveGroup({ env, me, body, params: [id, gid] }) {
     auditStmt(env, me.id, 'gn', larpId, 'groupe créé', null, g.name),
   ];
   if (g.leader_id && g.leader_id !== old?.leader_id) st.push(placeLeader(env, larpId, gid ?? null, g.leader_id));
+  if (g.leader_id !== (old?.leader_id ?? null)) {
+    const ln = await larpName(env, larpId);
+    st.push(...notify(env, me, g.leader_id, `${me.name} t’a nommé chef du groupe ${g.name} (${ln}).`, `gn-${larpId}`),
+      ...notify(env, me, old?.leader_id, `${me.name} t’a retiré la direction du groupe ${old?.name} (${ln}).`, `gn-${larpId}`));
+  }
   await env.DB.batch(st);
   return json({ ok: true }, gid ? 200 : 201);
 }
@@ -886,6 +941,11 @@ async function deleteGroup({ env, me, params: [id, gid] }) {
   const old = await groupOf(env, larpId, gid);
   if (!old) return fail(404, 'Groupe introuvable.');
   await env.DB.batch([
+    // Membres et chef prévenus avant la suppression.
+    env.DB.prepare(`INSERT INTO notifications (user_id, text, link)
+      SELECT user_id, ?2, ?3 FROM larp_group_members WHERE group_id = ?1 AND user_id IS NOT NULL AND user_id <> ?4
+      UNION SELECT leader_id, ?2, ?3 FROM larp_groups WHERE id = ?1 AND leader_id IS NOT NULL AND leader_id <> ?4`)
+      .bind(Number(gid), `${me.name} a supprimé le groupe ${old.name} (${await larpName(env, larpId)}).`, `gn-${larpId}`, me.id),
     env.DB.prepare('DELETE FROM larp_group_members WHERE group_id = ?').bind(gid),
     env.DB.prepare('DELETE FROM larp_groups WHERE id = ?').bind(gid),
     auditStmt(env, me.id, 'gn', larpId, 'groupe supprimé', old.name, null),
@@ -914,9 +974,13 @@ async function placePerson({ env, me, body, params: [id] }) {
   if (uid === me.id ? !(r.join || r.manage) : !r.manage) throw new Denied(uid === me.id ? 'Les groupes de ce GN sont attribués par les référents.' : 'Seuls les référents peuvent placer les autres participants.');
   const u = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(uid).first();
   if (!u || !(await isParticipant(env, larpId, uid))) throw new Invalid('Seuls les participants du GN peuvent être placés dans un groupe.');
-  const from = await env.DB.prepare('SELECT g.name FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.larp_id = ? AND m.user_id = ?').bind(larpId, uid).first();
+  const from = await env.DB.prepare('SELECT g.name, g.leader_id FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.larp_id = ? AND m.user_id = ?').bind(larpId, uid).first();
   if ((from?.name ?? null) === (to?.name ?? null)) return json({ ok: true });
+  const ln = await larpName(env, larpId), link = `gn-${larpId}`;
   await env.DB.batch([
+    ...notify(env, me, uid, to ? `${me.name} t’a placé dans le groupe ${to.name} (${ln}).` : `${me.name} t’a retiré du groupe ${from.name} (${ln}).`, link),
+    ...(to?.leader_id !== uid ? notify(env, me, to?.leader_id, `${u.name} a rejoint ton groupe ${to?.name} (${ln}).`, link) : []),
+    ...(from?.leader_id !== uid ? notify(env, me, from?.leader_id, `${u.name} a quitté ton groupe ${from?.name} (${ln}).`, link) : []),
     gid ? env.DB.prepare(`INSERT INTO larp_group_members (larp_id, group_id, user_id) VALUES (?, ?, ?)
             ON CONFLICT(larp_id, user_id) DO UPDATE SET group_id = excluded.group_id`).bind(larpId, gid, uid)
       : env.DB.prepare('DELETE FROM larp_group_members WHERE larp_id = ? AND user_id = ?').bind(larpId, uid),
@@ -1005,6 +1069,8 @@ async function history({ env, me, url }) {
 
 const ROUTES = [
   ['GET', /^\/me$/, ({ me }) => json(me)],
+  ['GET', /^\/notifications$/, listNotifications],
+  ['POST', /^\/notifications(?:\/(\d+))?\/read$/, readNotifications],
   ['GET', /^\/users$/, listUsers],
   ['PUT', /^\/users\/([\w-]+)\/role$/, setRole],
   ['GET', /^\/profiles\/([\w-]+)$/, getProfile],

@@ -73,14 +73,48 @@ function nav(h) {
   const on = h.startsWith('entrainement') ? 'planning' : h.startsWith('exercice') ? 'exercices' : h.startsWith('membre-') ? 'membres'
     : h.startsWith('gn') ? 'gn' : h;
   $('#nav').innerHTML = links.map(([k, l]) => `<a href="#${k}" class="${k === on ? 'on' : ''}">${l}</a>`).join('')
+    + `<span class="notif"><button class="bell" id="bell" aria-haspopup="true" aria-expanded="false"></button><div class="notifs" id="notifs" hidden></div></span>`
     + `<span class="me">${avatar(me)}${esc(me.name)}<button class="btn alt small" id="logout">Déconnexion</button></span>`;
 }
+
+// ---------- notifications ----------
+// Lues une par une (clic) ; rechargées à chaque navigation et toutes les 60 s quand l'onglet est visible.
+let notifs = { unread: 0, items: [] };
+const BELL = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6v-5a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2Z"/></svg>';
+function drawNotifs() {
+  const b = $('#bell'), n = notifs.unread;
+  if (!b) return;
+  b.innerHTML = BELL + (n ? `<span class="badge">${n > 99 ? '99+' : n}</span>` : '');
+  b.setAttribute('aria-label', n ? `Notifications : ${n} non lue${n > 1 ? 's' : ''}` : 'Notifications');
+  $('#notifs').innerHTML = `<div class="nh"><b>Notifications</b>${n ? '<button class="linkbtn" data-readall>Tout marquer comme lu</button>' : ''}</div>`
+    + (notifs.items.length ? notifs.items.map(x => `<a href="#${esc(x.link)}" class="${x.read_at ? '' : 'new'}" data-notif="${x.id}">${esc(x.text)}<small>${when(x.created_at)}</small></a>`).join('')
+      : '<p class="muted">Aucune notification.</p>');
+}
+const loadNotifs = () => api('/notifications').then(d => { notifs = d; drawNotifs(); }).catch(() => {});
+const readNotif = id => api(`/notifications${id ? '/' + id : ''}/read`, { method: 'POST', body: {} }).then(d => { notifs = d; drawNotifs(); }).catch(e => toast(e.message));
+function toggleNotifs(open) {
+  const p = $('#notifs');
+  if (!p) return;
+  p.hidden = !open;
+  $('#bell').setAttribute('aria-expanded', String(open));
+}
+setInterval(() => { if (me && document.visibilityState === 'visible') loadNotifs(); }, 60_000);
+document.addEventListener('click', e => {
+  if (e.target.closest('#bell')) return toggleNotifs($('#notifs').hidden);
+  const n = e.target.closest('[data-notif]');
+  if (n) { if (n.classList.contains('new')) readNotif(n.dataset.notif); return toggleNotifs(false); }
+  if (e.target.closest('[data-readall]')) return readNotif();
+  if (!e.target.closest('#notifs')) toggleNotifs(false);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#notifs')?.hidden) { toggleNotifs(false); $('#bell').focus(); } });
 
 async function route() {
   if (!me) return;
   const h = location.hash.slice(1) || 'planning';
   releaseLock();
   nav(h);
+  drawNotifs();
+  loadNotifs();
   try {
     if (h === 'historique' && canEdit()) { closeSheet(false); return await renderHistory(); }
     if (h === 'membres' && canEdit()) { closeSheet(false); return await renderMembers(); }

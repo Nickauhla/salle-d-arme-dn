@@ -282,3 +282,19 @@ li.cancelled a{text-decoration:line-through}
 .gadd .btn{flex:none}
 .gform{display:grid;gap:10px;margin-top:12px;background:var(--paper);border-radius:16px;box-shadow:0 0 0 1px var(--line);padding:12px}
 .gform .grp{margin:0}
+
+/* notifications : cloche du bandeau et liste déroulante */
+#nav .notif{position:relative;margin-left:6px}
+#nav .bell{position:relative;display:grid;place-items:center;width:40px;height:40px;border:0;border-radius:12px;background:transparent;color:#dbe3f7;cursor:pointer;transition:background-color 150ms ease-out,color 150ms ease-out}
+#nav .bell:hover,#nav .bell[aria-expanded=true]{background:#ffffff1a;color:#fff}
+#nav .badge{position:absolute;top:2px;right:0;min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:var(--orange);color:#1d1205;font-size:12px;font-weight:700;line-height:19px;text-align:center;box-shadow:0 0 0 2px var(--navy)}
+.notifs{position:absolute;right:0;top:calc(100% + 8px);width:min(360px,calc(100vw - 32px));max-height:min(480px,70vh);overflow:auto;background:var(--paper);color:var(--ink);border-radius:14px;box-shadow:0 0 0 1px var(--line),0 14px 34px #0b122640;z-index:20;transform-origin:top right;animation:notifs-in 160ms var(--ease)}
+@keyframes notifs-in{from{opacity:0;transform:scale(.96) translateY(-4px)}}
+.notifs .nh{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:12px 16px 8px;position:sticky;top:0;background:var(--paper)}
+.notifs .linkbtn{border:0;background:none;padding:0;color:var(--lap);font-size:14px;cursor:pointer;text-decoration:underline}
+#nav .notifs a{display:block;padding:10px 16px;border-radius:0;border-top:1px solid var(--line);color:var(--mute);font-size:15px;line-height:1.4}
+#nav .notifs a:hover{background:var(--bg);color:var(--ink)}
+#nav .notifs a.new{color:var(--ink);font-weight:500;box-shadow:inset 3px 0 0 var(--orange);background:#fff6ef}
+.notifs small{display:block;margin-top:2px;font-size:13px;color:var(--mute);font-weight:400}
+.notifs p{margin:0;padding:10px 16px 16px}
+@media(max-width:640px){.bar{position:relative}#nav .notif{position:static}.notifs{left:16px;right:16px;width:auto;top:calc(100% - 6px)}}
