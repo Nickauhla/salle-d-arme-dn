@@ -556,10 +556,11 @@ async function uploadImage(file) {
 }
 
 async function saveExercise(form, e) {
-  const body = { ...Object.fromEntries(new FormData(form)), blocks };
+  const body = { ...Object.fromEntries(new FormData(form)), blocks, lock_token: lock?.token };
   const btn = $('#ex-save'); btn.disabled = true;
   try {
     const saved = await api(e ? '/exercises/' + e.id : '/exercises', { method: e ? 'PUT' : 'POST', body });
+    lock = null;   // libéré par le serveur
     toast(e ? 'Exercice enregistré' : saved.status === 'proposed' ? 'Proposition envoyée' : 'Exercice créé');
     if (location.hash === '#exercice-' + saved.id) await renderExercise(saved.id); else location.hash = 'exercice-' + saved.id;
   } catch (err) { $('#exerr').textContent = err.message; btn.disabled = false; }
@@ -816,7 +817,8 @@ const LEVEL = [
 const TIER = ['Aucune', 'Initié', 'Confirmé', 'Maître'];
 const lvl = n => n ? `<span class="lvl" title="${esc(LEVEL[n - 1])}">N${n}</span>` : '';
 
-async function renderMembers() {
+async function renderMembers(editPlace = null) {
+  if (editPlace == null) releaseLock();   // la liste redessinée ferme le lieu en cours de modification
   const [list, weapons] = await Promise.all([api('/users'), api('/weapons'), loadPlaces()]);
   users = list;
   main.dataset.view = 'membres';
@@ -834,7 +836,7 @@ async function renderMembers() {
     <form id="wf" class="row"><input name="name" placeholder="Nouvelle arme" maxlength="60" aria-label="Nouvelle arme" style="max-width:260px"><button class="btn small">Ajouter</button></form>
     <h3>Lieux</h3>
     <p class="muted">Proposés dans le champ « Lieu » des entraînements et des GN ; la fiche affiche alors l’adresse, les informations et le plan. Renommer un lieu met à jour les évènements qui l’utilisent.</p>
-    <div class="places">${[...places, null].map(placeForm).join('')}</div>
+    <div class="places">${places.map(p => p.id === editPlace ? placeForm(p) : placeView(p)).join('')}${placeForm(null)}</div>
   </div>`;
   $('#wf').onsubmit = async e => {
     e.preventDefault();
@@ -843,14 +845,19 @@ async function renderMembers() {
   };
 }
 
+const placeStatus = p => `<small class="muted">${p.lat != null ? 'Localisé sur le plan' : p.address ? 'Adresse introuvable sur le plan : précise-la' : 'Sans adresse'}</small>`;
+const placeView = p => `<div class="placef"><div class="place"><b>${esc(p.name)}</b>${p.address ? `<span>${esc(p.address)}</span>` : ''}
+    ${p.info ? `<p class="pre">${esc(p.info)}</p>` : ''}</div>
+  <div class="row">${placeStatus(p)}<button type="button" class="btn small" data-editplace="${p.id}">Modifier</button>
+    <button type="button" class="btn alt small" data-delplace="${p.id}">Supprimer</button></div></div>`;
 function placeForm(p) {
   return `<form class="placef" data-place="${p?.id || ''}">
     <div class="grid2"><label>Nom<input name="name" required maxlength="160" value="${esc(p?.name)}" placeholder="${p ? '' : 'Nouveau lieu'}"></label>
       <label>Adresse<input name="address" maxlength="300" value="${esc(p?.address)}" placeholder="12 rue des Lices, 69000 Lyon"></label></div>
     <label>Informations supplémentaires<textarea name="info" rows="2" maxlength="1000" placeholder="Accès, parking, salle, code…">${esc(p?.info)}</textarea></label>
-    <div class="row">${p ? `<small class="muted">${p.lat != null ? 'Localisé sur le plan' : p.address ? 'Adresse introuvable sur le plan : précise-la' : 'Sans adresse'}</small>` : ''}
+    <div class="row">${p ? placeStatus(p) : ''}
       <button class="btn small">${p ? 'Enregistrer' : 'Ajouter le lieu'}</button>
-      ${p ? `<button type="button" class="btn alt small" data-delplace="${p.id}">Supprimer</button>` : ''}</div></form>`;
+      ${p ? '<button type="button" class="btn alt small" data-placecancel>Annuler</button>' : ''}</div></form>`;
 }
 
 // ---------- profil ----------
@@ -962,6 +969,13 @@ document.addEventListener('click', async e => {
       await api(`/larps/${curLarp.id}/groups/${g.id}`, { method: 'DELETE', body: {} }); toast('Groupe supprimé'); return await renderLarp(curLarp.id);
     }
     if (el.dataset.delcar) { await api('/carpools/' + el.dataset.delcar, { method: 'DELETE', body: {} }); toast('Covoiturage retiré'); return await renderLarp(curLarp.id); }
+    // Verrou d'abord, puis relecture de la liste : le lieu s'ouvre dans sa version à jour.
+    if (el.dataset.editplace) {
+      const id = Number(el.dataset.editplace);
+      await takeLock('place', id); await renderMembers(id);
+      return document.querySelector(`.placef[data-place="${id}"] [name=name]`)?.focus();
+    }
+    if (el.hasAttribute('data-placecancel')) return await renderMembers();
     if (el.dataset.delplace) {
       if (!confirm('Supprimer ce lieu ? Les évènements gardent son nom, sans le plan.')) return;
       places = await api('/places/' + el.dataset.delplace, { method: 'DELETE', body: {} }); toast('Lieu supprimé'); return await renderMembers();
@@ -969,7 +983,10 @@ document.addEventListener('click', async e => {
     if (el.dataset.delgear) { await api('/gear/' + el.dataset.delgear, { method: 'DELETE', body: {} }); toast('Annonce retirée'); return await renderLarp(curLarp.id); }
     if (el.dataset.go) return location.hash === '#' + el.dataset.go ? route() : void (location.hash = el.dataset.go);
     if (el.id === 'new-ex') return exerciseForm(null);
-    if (el.id === 'ex-edit') { exercises ??= await api('/exercises'); return exerciseForm(curEx); }
+    if (el.id === 'ex-edit') {
+      const id = curEx.id; exercises ??= await api('/exercises');
+      await takeLock('exercise', id); return exerciseForm(await api('/exercises/' + id));
+    }
     if (el.dataset.status) {
       el.disabled = true;
       await api(`/exercises/${curEx.id}/status`, { method: 'POST', body: { status: el.dataset.status } });
@@ -998,7 +1015,8 @@ document.addEventListener('submit', async e => {
   e.preventDefault();
   const id = f.dataset.place;
   try {
-    places = await api('/places' + (id ? '/' + id : ''), { method: id ? 'PUT' : 'POST', body: Object.fromEntries(new FormData(f)) });
+    places = await api('/places' + (id ? '/' + id : ''), { method: id ? 'PUT' : 'POST', body: { ...Object.fromEntries(new FormData(f)), lock_token: id ? lock?.token : undefined } });
+    if (id) lock = null;   // libéré par le serveur
     const p = places.find(x => x.name === f.name.value.trim());
     toast(p && p.address && p.lat == null ? 'Lieu enregistré, mais adresse introuvable sur le plan' : id ? 'Lieu enregistré' : 'Lieu ajouté');
     await renderMembers();

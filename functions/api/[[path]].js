@@ -143,7 +143,7 @@ const auditStmt = (env, actor, type, id, field, before, after, comment = null) =
 // ---------- verrous d'édition ----------
 // Un entraînement ou un GN existant n'est modifiable que par le détenteur du verrou (jeton propre à l'onglet).
 // Le verrou expire 15 min après la dernière activité ; un verrou expiré reste valable tant que personne ne l'a repris.
-const LOCK_TABLE = { training: 'trainings', larp: 'larps' };
+const LOCK_TABLE = { training: 'trainings', larp: 'larps', exercise: 'exercises', place: 'places' };
 const LOCK_TTL = "datetime('now', '-15 minutes')";
 const lockHolder = (env, type, id) => env.DB.prepare(
   `SELECT l.token, l.user_id, l.at, l.at < ${LOCK_TTL} AS expired, u.name FROM edit_locks l JOIN users u ON u.id = l.user_id
@@ -153,8 +153,11 @@ const lockLost = () => new Conflict('Ton verrou de modification n’est plus val
 
 // Prend le verrou (sans jeton) ou le prolonge (avec le jeton de l'onglet).
 async function takeLock({ env, me, body, params: [type, id] }) {
-  requireEdit(me);
-  if (!(await env.DB.prepare(`SELECT 1 FROM ${LOCK_TABLE[type]} WHERE id = ?`).bind(id).first())) return fail(404, 'Introuvable.');
+  // Un exercice proposé est aussi modifiable par son auteur : mêmes droits que pour l'enregistrer.
+  if (type !== 'exercise') requireEdit(me);
+  const row = await env.DB.prepare(`SELECT * FROM ${LOCK_TABLE[type]} WHERE id = ?`).bind(id).first();
+  if (!row || (type === 'exercise' && !canSee(me, row))) return fail(404, 'Introuvable.');
+  if (type === 'exercise' && !canModify(me, row)) throw new Denied('Seul un référent peut modifier un exercice validé.');
   if (body?.token) {
     const r = await env.DB.prepare("UPDATE edit_locks SET at = datetime('now') WHERE object_type = ? AND object_id = ? AND token = ?")
       .bind(type, Number(id), String(body.token)).run();
@@ -175,6 +178,12 @@ async function takeLock({ env, me, body, params: [type, id] }) {
 async function dropLock({ env, body, params: [type, id] }) {
   await env.DB.prepare('DELETE FROM edit_locks WHERE object_type = ? AND object_id = ? AND token = ?').bind(type, Number(id), String(body?.token)).run();
   return json({ ok: true });
+}
+
+// Action sans formulaire (suppression, changement de statut) : refusée si un autre membre modifie la fiche.
+async function checkFree(env, me, type, id) {
+  const h = await lockHolder(env, type, id);
+  if (h && !h.expired && h.user_id !== me.id) throw lockedBy(h);
 }
 
 // Avant d'enregistrer : le jeton doit être celui du verrou en place. Renvoie l'ordre qui libère le verrou.
@@ -682,6 +691,7 @@ async function updateExercise({ env, me, body, params: [id] }) {
   const old = await loadExercise(env, id);
   if (!old || !canSee(me, old)) return fail(404, 'Exercice introuvable.');
   if (!canModify(me, old)) throw new Denied('Seul un référent peut modifier un exercice validé.');
+  const unlock = await checkLock(env, 'exercise', id, body.lock_token);
   const e = cleanExercise(body), blocks = cleanBlocks(body.blocks);
   const st = [], log = (f, b, a) => st.push(auditStmt(env, me.id, 'exercice', id, f, b, a));
   for (const [f, b, a] of diff(old, e, EX_FIELDS)) log(EX_LABEL[f], b, a);
@@ -693,8 +703,8 @@ async function updateExercise({ env, me, body, params: [id] }) {
   if (st.length) {
     st.unshift(env.DB.prepare('UPDATE exercises SET title = ?, weapons = ?, level = ?, minutes = ?, participants = ?, tags = ? WHERE id = ?')
       .bind(e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, id));
-    await env.DB.batch(st);
-  }
+    await env.DB.batch([...st, unlock]);
+  } else await unlock.run();
   return json(await loadExercise(env, id));
 }
 
@@ -703,6 +713,7 @@ async function setExerciseStatus({ env, me, body, params: [id] }) {
   if (!['validated', 'rejected'].includes(body?.status)) throw new Invalid('Statut inconnu.');
   const old = await env.DB.prepare('SELECT status FROM exercises WHERE id = ?').bind(id).first();
   if (!old) return fail(404, 'Exercice introuvable.');
+  await checkFree(env, me, 'exercise', id);
   if (old.status !== body.status) await env.DB.batch([
     env.DB.prepare('UPDATE exercises SET status = ? WHERE id = ?').bind(body.status, id),
     auditStmt(env, me.id, 'exercice', id, 'statut', STATUS_LABEL[old.status], STATUS_LABEL[body.status]),
@@ -1025,6 +1036,7 @@ async function savePlace({ env, me, body, params: [id] }) {
   const p = cleanPlace(body);
   const old = id ? await env.DB.prepare('SELECT * FROM places WHERE id = ?').bind(id).first() : null;
   if (id && !old) return fail(404, 'Lieu introuvable.');
+  const unlock = old && await checkLock(env, 'place', id, body.lock_token);
   if (await env.DB.prepare('SELECT 1 FROM places WHERE name = ? AND id IS NOT ?').bind(p.name, id ?? null).first()) throw new Invalid('Ce lieu existe déjà.');
   const [lat, lon] = old && old.address === p.address ? [old.lat, old.lon] : await geocode(p.address);
   const st = [];
@@ -1036,10 +1048,12 @@ async function savePlace({ env, me, body, params: [id] }) {
     if (old.name !== p.name) st.push(
       env.DB.prepare('UPDATE trainings SET place = ? WHERE place = ?').bind(p.name, old.name),
       env.DB.prepare('UPDATE larps SET place = ? WHERE place = ?').bind(p.name, old.name));
+    st.push(unlock);
   } else st.push(
     env.DB.prepare('INSERT INTO places (name, address, info, lat, lon) VALUES (?, ?, ?, ?, ?)').bind(p.name, p.address, p.info, lat, lon),
     env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'lieu', (SELECT max(id) FROM places), 'création', NULL, ?)`).bind(me.id, p.name));
-  await env.DB.batch(st);
+  // Deux créations simultanées du même nom : la contrainte UNIQUE tranche, la seconde reçoit un message clair.
+  await env.DB.batch(st).catch(e => { throw /UNIQUE/.test(e.message) ? new Invalid('Ce lieu existe déjà.') : e; });
   return listPlaces({ env });
 }
 
@@ -1047,7 +1061,10 @@ async function deletePlace({ env, me, params: [id] }) {
   requireEdit(me);
   const old = await env.DB.prepare('SELECT name FROM places WHERE id = ?').bind(id).first();
   if (!old) return fail(404, 'Lieu introuvable.');
-  await env.DB.batch([env.DB.prepare('DELETE FROM places WHERE id = ?').bind(id), auditStmt(env, me.id, 'lieu', id, 'suppression', old.name, null)]);
+  await checkFree(env, me, 'place', id);
+  await env.DB.batch([env.DB.prepare('DELETE FROM places WHERE id = ?').bind(id),
+    env.DB.prepare("DELETE FROM edit_locks WHERE object_type = 'place' AND object_id = ?").bind(Number(id)),
+    auditStmt(env, me.id, 'lieu', id, 'suppression', old.name, null)]);
   return listPlaces({ env });
 }
 
@@ -1077,8 +1094,8 @@ const ROUTES = [
   ['PUT', /^\/users\/([\w-]+)\/level$/, setLevel],
   ['PUT', /^\/users\/([\w-]+)\/masteries\/(\d+)$/, setMastery],
   ['GET', /^\/tags$/, listTags],
-  ['POST', /^\/locks\/(training|larp)\/(\d+)$/, takeLock],
-  ['DELETE', /^\/locks\/(training|larp)\/(\d+)$/, dropLock],
+  ['POST', /^\/locks\/(training|larp|exercise|place)\/(\d+)$/, takeLock],
+  ['DELETE', /^\/locks\/(training|larp|exercise|place)\/(\d+)$/, dropLock],
   ['GET', /^\/larps$/, listLarps],
   ['POST', /^\/larps$/, createLarp],
   ['GET', /^\/larps\/(\d+)$/, getLarp],
