@@ -319,7 +319,8 @@ async function showTraining(id) {
       ${t.place ? `<span>${placeShort(t.place)}</span>` : ''}${t.series_id ? '<span>Séance d’une série</span>' : ''}
       ${t.larp_id ? `<span>Préparation de <a href="#gn-${t.larp_id}">${esc(t.larp_name)}</a></span>` : ''}</div>
     ${canEdit() ? `<div class="acts"><button class="btn" id="edit">Modifier</button>
-      <button class="btn warn" id="toggle-cancel">${t.cancelled ? 'Rétablir la séance' : 'Annuler la séance'}</button></div>` : ''}
+      <button class="btn warn" id="toggle-cancel">${t.cancelled ? 'Rétablir la séance' : 'Annuler la séance'}</button>
+      ${t.cancelled ? '<button class="btn alt" id="del-t">Supprimer</button>' : ''}</div>` : ''}
     ${placeCard(t)}
     <h3>Référents</h3>
     <div class="people">${t.leads.length ? t.leads.map(l => `<span>${avatar(l)}${esc(l.name)}</span>`).join('') : '<span class="muted">À définir</span>'}</div>
@@ -949,6 +950,13 @@ document.addEventListener('click', async e => {
       } finally { releaseLock(); }
       await renderPlanning(); await showTraining(id);
       return toast('Séance mise à jour');
+    }
+    if (el.id === 'del-t') {
+      if (!confirm('Supprimer définitivement cette séance ? Son annonce Discord est supprimée aussi.')) return;
+      await api('/trainings/' + cur.id, { method: 'DELETE', body: {} });
+      closeSheet();
+      await renderPlanning();
+      return toast('Séance supprimée');
     }
     if (el.id === 'padd') { prog.push({ minutes: 15, label: '', note: '' }); drawProg(); return $('#pl .pitem:last-child [data-k=label]')?.focus(); }
     const item = el.closest('.pitem');

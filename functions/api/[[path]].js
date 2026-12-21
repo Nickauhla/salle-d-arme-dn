@@ -488,6 +488,25 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
   return json(await loadTraining(env, id));
 }
 
+// Suppression définitive, réservée aux séances annulées. Le journal garde la trace (titre et date).
+async function deleteTraining({ env, me, params: [id], bg }) {
+  requireEdit(me);
+  const t = await env.DB.prepare('SELECT title, date, start_time, cancelled, discord_message_id, discord_channel_id FROM trainings WHERE id = ?').bind(id).first();
+  if (!t) return fail(404, 'Entraînement introuvable.');
+  if (!t.cancelled) throw new Invalid('Annule la séance avant de la supprimer.');
+  await checkFree(env, me, 'training', id);
+  await env.DB.batch([
+    ...['registrations', 'training_leads', 'program_items'].map(tb => env.DB.prepare(`DELETE FROM ${tb} WHERE training_id = ?`).bind(id)),
+    env.DB.prepare("DELETE FROM edit_locks WHERE object_type = 'training' AND object_id = ?").bind(Number(id)),
+    env.DB.prepare('DELETE FROM trainings WHERE id = ?').bind(id),
+    auditStmt(env, me.id, 'entraînement', id, 'suppression', `${t.title} · ${t.date} ${t.start_time}`, null),
+  ]);
+  // L'annonce Discord disparaît avec la séance (son bouton « Voir la fiche » mènerait à une page vide).
+  if (t.discord_message_id) bg(announceChannel(env).then(c => c &&
+    discordApi(env, `/channels/${t.discord_channel_id || c}/messages/${t.discord_message_id}`, 'DELETE')));
+  return json({ ok: true });
+}
+
 // ---------- inscriptions ----------
 // Ouvert aux inscriptions : non annulé et pas encore passé (heure de Paris).
 const isOpen = t => !t.cancelled && t.date >= parisDate();
@@ -1193,6 +1212,7 @@ const ROUTES = [
   ['POST', /^\/trainings$/, createTraining],
   ['GET', /^\/trainings\/(\d+)$/, getTraining],
   ['PUT', /^\/trainings\/(\d+)$/, updateTraining],
+  ['DELETE', /^\/trainings\/(\d+)$/, deleteTraining],
   ['POST', /^\/trainings\/(\d+)\/registration$/, register],
   ['POST', /^\/series$/, createSeries],
   ['GET', /^\/history$/, history],
