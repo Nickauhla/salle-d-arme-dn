@@ -71,7 +71,7 @@ Chaque push sur `main` déploie le site sur https://salle-d-arme-dn.pages.dev. A
    `npx wrangler pages secret put DISCORD_BOT_TOKEN --project-name salle-d-arme-dn`
 2. **General Information** → copier la **Public Key** → secret `DISCORD_PUBLIC_KEY`.
 3. **OAuth2 → URL Generator** : cocher `bot`, puis les permissions *View Channels*, *Send Messages*, *Embed Links*, *Read Message History*. Ouvrir l'URL générée et inviter le bot sur le serveur.
-4. Clic droit sur le salon des annonces → **Copier l'identifiant du salon** → secret `DISCORD_CHANNEL_ID`.
+4. Salon des annonces : un admin le choisit sur la page **Membres** du site, section **Bot Discord**. Facultatif : le secret `DISCORD_CHANNEL_ID` (clic droit sur le salon → **Copier l'identifiant du salon**) sert de salon par défaut tant qu'aucun n'est choisi.
 5. Redéployer, puis **General Information → Interactions Endpoint URL** : `https://salle-d-arme-dn.pages.dev/api/discord/interactions` → **Save** (Discord vérifie l'adresse).
 
 Tâche quotidienne (publication à 7 jours, rappels de la veille) : le Worker du dossier `cron/` appelle `/api/cron` chaque jour à 17 h UTC. Il partage le secret `CRON_SECRET` avec le projet Pages.

@@ -830,6 +830,9 @@ async function renderMembers(editPlace = null) {
       <td>${me.role === 'admin' ? `<select data-role="${esc(u.id)}" aria-label="Rôle de ${esc(u.name)}" ${u.id === me.id ? 'disabled' : ''}>
         ${Object.entries(ROLE).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ROLE[u.role]}</td></tr>`).join('')}
     </tbody></table></div>
+    ${me.role === 'admin' ? `<h3>Bot Discord</h3>
+    <p class="muted">Salon où le bot annonce les entraînements à 7 jours. Les annonces déjà publiées restent dans leur salon.</p>
+    <div id="botchan" class="muted">Chargement des salons…</div>` : ''}
     <h3>Armes</h3>
     <p class="muted">Liste des armes pour lesquelles on attribue une maîtrise. Modifier un nom le change partout.</p>
     <div class="weapons">${weapons.map(w => `<input data-weapon="${w.id}" value="${esc(w.name)}" aria-label="Nom de l’arme" maxlength="60">`).join('')}</div>
@@ -843,6 +846,21 @@ async function renderMembers(editPlace = null) {
     try { await api('/weapons', { method: 'POST', body: { name: e.target.name.value } }); toast('Arme ajoutée'); await renderMembers(); }
     catch (err) { toast(err.message); }
   };
+  if (me.role === 'admin') renderBotChannel();
+}
+
+// Chargé à part : une erreur Discord n'empêche pas d'afficher la page Membres.
+async function renderBotChannel() {
+  const box = $('#botchan');
+  try {
+    const { current, channels } = await api('/discord/channel');
+    box.className = '';
+    box.innerHTML = `<label>Salon des annonces<select id="botchansel" style="max-width:360px">
+      ${current && !channels.some(c => c.id === current) ? '<option value="" selected disabled>Salon actuel introuvable : choisis-en un</option>' : ''}
+      ${!current ? '<option value="" selected disabled>Aucun salon choisi</option>' : ''}
+      ${channels.map(c => `<option value="${esc(c.id)}" ${c.id === current ? 'selected' : ''}>#${esc(c.name)}${c.category ? ` · ${esc(c.category)}` : ''}</option>`).join('')}
+    </select></label>`;
+  } catch (err) { box.textContent = err.message; }
 }
 
 const placeStatus = p => `<small class="muted">${p.lat != null ? 'Localisé sur le plan' : p.address ? 'Adresse introuvable sur le plan : précise-la' : 'Sans adresse'}</small>`;
@@ -1077,6 +1095,11 @@ document.addEventListener('change', async e => {
     const d = e.target.dataset;
     try { await placeInGroup(d.user ? { user_id: d.user } : { entry_id: Number(d.entry) }, e.target.value); } catch (err) { toast(err.message); }
     return;
+  }
+  if (e.target.id === 'botchansel') {
+    try { await api('/discord/channel', { method: 'PUT', body: { channel: e.target.value } }); toast('Salon des annonces mis à jour'); }
+    catch (err) { toast(err.message); }
+    return renderBotChannel();
   }
   if (e.target.id === 'htype') { histType = e.target.value; return renderHistory().catch(err => toast(err.message)); }
   const id = e.target.dataset.role;

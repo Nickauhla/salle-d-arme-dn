@@ -1,7 +1,8 @@
 // API du site : toutes les routes /api/*.
 // Variables d'environnement : DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_GUILD_ID,
 // SESSION_SECRET, ADMIN_IDS (ids Discord séparés par des virgules), DEV_LOGIN (=1 en local seulement).
-// Bot (facultatif, désactivé si absent) : DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, DISCORD_PUBLIC_KEY, CRON_SECRET.
+// Bot (facultatif, désactivé si absent) : DISCORD_BOT_TOKEN, DISCORD_PUBLIC_KEY, CRON_SECRET,
+// DISCORD_CHANNEL_ID (salon par défaut tant qu'aucun admin n'en a choisi un sur la page Membres).
 import { Invalid, ROLES, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
   cleanExercise, cleanBlocks, blocksText, parisDate, frDate, verifyDiscord, discordMessage, sameString,
   cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, cleanPlace, LARP_STATUS, GROUP_MODES, cleanGroup } from '../../src/lib.js';
@@ -511,7 +512,13 @@ async function register({ env, me, body, params: [id], url, bg }) {
 }
 
 // ---------- bot Discord ----------
-const botReady = env => env.DISCORD_BOT_TOKEN && env.DISCORD_CHANNEL_ID;
+// Salon des annonces : choisi par un admin sur la page Membres, sinon le secret DISCORD_CHANNEL_ID.
+// Renvoie null si le bot n'est pas configuré.
+async function announceChannel(env) {
+  if (!env.DISCORD_BOT_TOKEN) return null;
+  const s = await env.DB.prepare("SELECT value FROM settings WHERE key = 'discord_channel'").first();
+  return s?.value || env.DISCORD_CHANNEL_ID || null;
+}
 
 async function discordApi(env, path, method = 'GET', body) {
   const r = await fetch('https://discord.com/api/v10' + path, {
@@ -524,19 +531,21 @@ async function discordApi(env, path, method = 'GET', body) {
 
 // Met à jour le message Discord d'un entraînement, ou le publie s'il entre dans la fenêtre de 7 jours.
 async function syncTraining(env, origin, id) {
-  if (!botReady(env)) return;
+  const channel = await announceChannel(env);
+  if (!channel) return;
   const t = await loadTraining(env, id);
   if (!t) return;
   const msg = discordMessage(t, t.registrants, origin);
-  if (t.discord_message_id) return discordApi(env, `/channels/${env.DISCORD_CHANNEL_ID}/messages/${t.discord_message_id}`, 'PATCH', msg);
+  // Une annonce déjà publiée est modifiée dans son salon d'origine (antérieure au choix du salon : salon actuel).
+  if (t.discord_message_id) return discordApi(env, `/channels/${t.discord_channel_id || channel}/messages/${t.discord_message_id}`, 'PATCH', msg);
   if (t.cancelled || t.date < parisDate() || t.date > parisDate(7)) return;
-  const sent = await discordApi(env, `/channels/${env.DISCORD_CHANNEL_ID}/messages`, 'POST', msg);
-  await env.DB.prepare('UPDATE trainings SET discord_message_id = ? WHERE id = ?').bind(sent.id, id).run();
+  const sent = await discordApi(env, `/channels/${channel}/messages`, 'POST', msg);
+  await env.DB.prepare('UPDATE trainings SET discord_message_id = ?, discord_channel_id = ? WHERE id = ?').bind(sent.id, channel, id).run();
 }
 
 // Publie les entraînements des 7 prochains jours pas encore annoncés (pas de rafale pour une série entière).
 async function publishPending(env, origin) {
-  if (!botReady(env)) return 0;
+  if (!await announceChannel(env)) return 0;
   const { results } = await env.DB.prepare(
     `SELECT id FROM trainings WHERE discord_message_id IS NULL AND cancelled = 0 AND date BETWEEN ? AND ? ORDER BY date, start_time`)
     .bind(parisDate(), parisDate(7)).all();
@@ -546,11 +555,46 @@ async function publishPending(env, origin) {
 
 const discordIds = users => users.map(u => u.id).filter(id => /^\d{17,20}$/.test(id));
 
+// Salons texte et annonces du serveur, rangés comme dans Discord (catégorie, puis position).
+async function guildTextChannels(env) {
+  if (!env.DISCORD_BOT_TOKEN) throw new Invalid('Bot non configuré : le secret DISCORD_BOT_TOKEN manque.');
+  let all;
+  try { all = await discordApi(env, `/guilds/${env.DISCORD_GUILD_ID}/channels`); }
+  catch (e) {
+    console.error('discord', e);
+    throw new Invalid('Discord refuse la liste des salons : le bot est-il bien invité sur le serveur ?');
+  }
+  const cat = Object.fromEntries(all.filter(c => c.type === 4).map(c => [c.id, c]));
+  const rank = c => [cat[c.parent_id]?.position ?? -1, c.position];
+  return all.filter(c => c.type === 0 || c.type === 5)
+    .sort((a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1])
+    .map(c => ({ id: c.id, name: c.name, category: cat[c.parent_id]?.name || '' }));
+}
+
+async function getDiscordChannel({ env, me }) {
+  requireAdmin(me);
+  return json({ current: await announceChannel(env), channels: await guildTextChannels(env) });
+}
+
+async function setDiscordChannel({ env, me, body }) {
+  requireAdmin(me);
+  const channels = await guildTextChannels(env);
+  const c = channels.find(c => c.id === body?.channel);
+  if (!c) throw new Invalid('Salon introuvable sur le serveur.');
+  const before = await announceChannel(env);
+  if (before !== c.id) await env.DB.batch([
+    env.DB.prepare("INSERT INTO settings (key, value) VALUES ('discord_channel', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(c.id),
+    auditStmt(env, me.id, 'réglage', 0, 'salon des annonces', channels.find(x => x.id === before)?.name ?? before, c.name),
+  ]);
+  return json({ current: c.id, channels });
+}
+
 async function notifyCancel(env, t) {
-  if (!botReady(env)) return;
+  const channel = await announceChannel(env);
+  if (!channel) return;
   const ids = discordIds(t.registrants);
   if (!ids.length) return;
-  await discordApi(env, `/channels/${env.DISCORD_CHANNEL_ID}/messages`, 'POST', {
+  await discordApi(env, `/channels/${channel}/messages`, 'POST', {
     content: `Séance annulée : **${t.title}**, ${frDate(t.date)} à ${t.start_time}. ${ids.map(id => `<@${id}>`).join(' ')}`,
     allowed_mentions: { users: ids },
   });
@@ -1078,7 +1122,8 @@ async function history({ env, me, url }) {
             WHEN a.object_type = 'profil' THEN (SELECT name FROM users WHERE id = a.object_id)
             WHEN a.object_type = 'exercice' THEN (SELECT title FROM exercises WHERE id = a.object_id)
             WHEN a.object_type = 'arme' THEN (SELECT name FROM weapons WHERE id = a.object_id)
-            WHEN a.object_type = 'gn' THEN (SELECT name FROM larps WHERE id = a.object_id) END AS label, a.comment
+            WHEN a.object_type = 'gn' THEN (SELECT name FROM larps WHERE id = a.object_id)
+            WHEN a.object_type = 'réglage' THEN 'Bot Discord' END AS label, a.comment
      FROM audit_log a JOIN users u ON u.id = a.actor_id
      WHERE ?1 IS NULL OR a.object_type = ?1 ORDER BY a.id DESC LIMIT 300`).bind(type || null).all();
   return json(results);
@@ -1090,6 +1135,8 @@ const ROUTES = [
   ['POST', /^\/notifications(?:\/(\d+))?\/read$/, readNotifications],
   ['GET', /^\/users$/, listUsers],
   ['PUT', /^\/users\/([\w-]+)\/role$/, setRole],
+  ['GET', /^\/discord\/channel$/, getDiscordChannel],
+  ['PUT', /^\/discord\/channel$/, setDiscordChannel],
   ['GET', /^\/profiles\/([\w-]+)$/, getProfile],
   ['PUT', /^\/users\/([\w-]+)\/level$/, setLevel],
   ['PUT', /^\/users\/([\w-]+)\/masteries\/(\d+)$/, setMastery],
