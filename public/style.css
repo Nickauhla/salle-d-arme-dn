@@ -120,6 +120,7 @@ legend{font-size:15px;color:var(--mute);padding:0 4px}
 .sess .open{flex:1;text-align:left;background:none;border:0;padding:0;cursor:pointer}
 .sess b{display:block;font:700 20px/1.15 var(--title);transition:color 150ms ease-out}
 .sess span{font-size:13px;color:var(--mute)}
+.sess .lv,.chip small{display:block;font-size:11px;font-weight:700;color:var(--c);opacity:.8}
 .sess.cancel b{text-decoration:line-through;color:var(--mute)}
 @media(hover:hover){.sess .open:hover b{color:var(--c)}}
 .go{flex:none;border:0;height:32px;padding:0 12px;border-radius:12px;font-weight:700;font-size:13px;cursor:pointer;white-space:nowrap;background:var(--c);color:#fff;

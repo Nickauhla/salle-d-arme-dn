@@ -237,7 +237,7 @@ function dayTile(list, cmap, star) {
       ${off ? '<span class="tagc">Annulé</span>' : d === star ? '<span class="nx">Prochain</span>' : ''}</div>
     ${list.map(t => `<div class="sess${t.cancelled ? ' cancel' : ''}" style="--c:${cmap.get(leadKey(t))}">
       <button class="open" data-open="${t.id}"><b>${esc(t.title)}</b>
-        <span>${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : 'Référent à définir'}${common ? '' : ` · ${esc(t.start_time)}–${esc(t.end_time)}`} · ${t.cancelled ? 'annulé' : regCount(t)}</span></button>
+        ${t.level ? `<small class="lv">Niveau ${t.level} conseillé</small>` : ''}<span>${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : 'Référent à définir'}${common ? '' : ` · ${esc(t.start_time)}–${esc(t.end_time)}`} · ${t.cancelled ? 'annulé' : regCount(t)}</span></button>
       ${regButton(t, t.registered, 'go')}</div>`).join('')}</div>`;
 }
 
@@ -269,7 +269,7 @@ async function renderPlanning() {
     const inside = n >= 1 && n <= len, wide = i % 7 === 6;
     cells += `<div class="cell${inside ? '' : ' out'}${k === today ? ' today' : ''}${wide ? ' sun' : ''}${day.length ? ' has' : ''}">${!inside ? ''
       : day.length && wide ? dayTile(day, cmap, star)
-      : `<span class="num">${n}</span>${day.map(t => `<button class="chip" data-open="${t.id}" style="--c:${cmap.get(leadKey(t))}">${esc(t.title)}</button>`).join('')}`}</div>`;
+      : `<span class="num">${n}</span>${day.map(t => `<button class="chip" data-open="${t.id}" style="--c:${cmap.get(leadKey(t))}">${esc(t.title)}${t.level ? `<small>Niveau ${t.level}</small>` : ''}</button>`).join('')}`}</div>`;
   }
   // Sur téléphone, les jours hors dimanche qui ont des séances passent aussi en case complète.
   const keys = [...new Set(list.map(t => t.date))];
