@@ -15,7 +15,7 @@ const pad = n => String(n).padStart(2, '0');
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const parse = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
-const monday = d => addDays(new Date(d.getFullYear(), d.getMonth(), d.getDate()), -((d.getDay() + 6) % 7));
+const firstOfMonth = d => new Date(d.getFullYear(), d.getMonth(), 1);
 const longDate = s => { const d = parse(s); return `${DAY[(d.getDay() + 6) % 7]} ${d.getDate()} ${MONTH[d.getMonth()]}`; };
 function dateRange(a, b) {
   const x = parse(a), y = parse(b), ym = d => `${MONTH[d.getMonth()]} ${d.getFullYear()}`;
@@ -23,7 +23,7 @@ function dateRange(a, b) {
   return ym(x) === ym(y) ? `${x.getDate()}–${y.getDate()} ${ym(y)}` : `${x.getDate()} ${MONTH[x.getMonth()]} – ${y.getDate()} ${ym(y)}`;
 }
 const when = at => new Date(at.replace(' ', 'T') + 'Z').toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
-let weekStart = monday(new Date());
+let monthStart = firstOfMonth(new Date());
 
 // ---------- outils ----------
 async function api(path, { method = 'GET', body } = {}) {
@@ -85,48 +85,80 @@ function renderLogin() {
     <a class="discord" href="/api/auth/login">Se connecter avec Discord</a></div>`;
 }
 
-// ---------- planning ----------
-const overlaps = (a, b) => a.id !== b.id && a.date === b.date && a.start_time < b.end_time && b.start_time < a.end_time;
+// ---------- planning (au mois) ----------
+// Une couleur par référent (ou thème, faute de référent), attribuée dans l'ordre alphabétique des clés affichées.
+const PAL = ['#c2470b', '#23408e', '#3f6a35', '#6a3d7a', '#9b2d20', '#2f6f73'];
+const leadKey = t => t.leads.map(l => l.name).join(', ') || t.theme || t.title;
+const colorMap = list => new Map([...new Set(list.map(leadKey))].sort((a, b) => a.localeCompare(b)).map((k, i) => [k, PAL[i % PAL.length]]));
+const isOpen = t => !t.cancelled && t.date >= iso(new Date());
+const regButton = (t, registered, cls = 'btn small', offLabel = '✓ Inscrit') => isOpen(t)
+  ? `<button class="${cls}${registered ? ' on' : ''}" data-reg="${t.id}" data-going="${registered ? '' : '1'}"${registered ? ' title="Clique pour te désinscrire"' : ''}>${registered ? offLabel : 'Je viens'}</button>` : '';
+const regCount = t => `${t.reg_count || 'aucun'} inscrit${t.reg_count > 1 ? 's' : ''}${t.registered ? ' · dont toi' : ''}`;
+const placeShort = p => esc(String(p || '').split(',')[0]);
+const mapLink = p => p ? `<a class="map" href="https://www.openstreetmap.org/search?query=${encodeURIComponent(p)}" target="_blank" rel="noopener">Itinéraire ↗</a>` : '';
+const same = (list, f) => list.every(t => f(t) === f(list[0]));
 
-function card(t, all) {
-  const par = all.some(o => overlaps(t, o) && !o.cancelled) && !t.cancelled;
-  const sub = [t.theme, t.level && `niveau ${t.level} conseillé`].filter(Boolean).map(esc).join(' · ');
-  const n = t.reg_count;
-  return `<div class="ent${t.cancelled ? ' cancel' : ''}">
-    <button class="entopen" data-open="${t.id}">
-      ${par ? '<span class="par">En parallèle</span>' : ''}
-      <div class="tm">${esc(t.start_time)} – ${esc(t.end_time)}${t.place ? ' · ' + esc(t.place) : ''}</div>
-      <h3>${esc(t.title)}</h3>${t.cancelled ? '<span class="tagc">Annulé</span>' : ''}
-      ${sub ? `<div class="th">${sub}</div>` : ''}
-      <div class="meta">${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : 'Référent à définir'}${t.larp_name ? ` · prépa ${esc(t.larp_name)}` : ''}</div></button>
-    <div class="entfoot"><span>${n ? `${n} inscrit${n > 1 ? 's' : ''}` : 'Aucun inscrit'}${t.registered ? ' · <b>dont toi</b>' : ''}</span>
-      ${regButton(t, t.registered)}</div></div>`;
+// Une case de jour : un bandeau commun, une ligne par séance.
+function dayTile(list, cmap, star) {
+  const d = list[0].date, off = list.every(t => t.cancelled), past = d < iso(new Date());
+  const common = same(list, t => `${t.start_time}${t.end_time}${t.place}`);
+  return `<div class="dayt${d === star ? ' star' : ''}${past ? ' past' : ''}${off ? ' off' : ''}">
+    <div class="band"><span class="flag">${parse(d).getDate()}</span>
+      <small>${common ? `${esc(list[0].start_time)} – ${esc(list[0].end_time)}${list[0].place ? ' · ' + placeShort(list[0].place) : ''}` : ''}</small>
+      ${off ? '<span class="tagc">Annulé</span>' : d === star ? '<span class="nx">Prochain</span>' : ''}</div>
+    ${list.map(t => `<div class="sess${t.cancelled ? ' cancel' : ''}" style="--c:${cmap.get(leadKey(t))}">
+      <button class="open" data-open="${t.id}"><b>${esc(t.title)}</b>
+        <span>${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : 'Référent à définir'}${common ? '' : ` · ${esc(t.start_time)}–${esc(t.end_time)}`} · ${t.cancelled ? 'annulé' : regCount(t)}</span></button>
+      ${regButton(t, t.registered, 'go')}</div>`).join('')}</div>`;
 }
 
-const isOpen = t => !t.cancelled && t.date >= iso(new Date());
-const regButton = (t, registered) => isOpen(t)
-  ? `<button class="btn small${registered ? ' alt' : ''}" data-reg="${t.id}" data-going="${registered ? '' : '1'}">${registered ? 'Je ne viens plus' : 'Je viens'}</button>` : '';
+// L'affiche du prochain jour d'entraînement, quel que soit le mois affiché.
+function poster(list, cmap) {
+  const t0 = list[0], d = parse(t0.date), common = same(list, t => `${t.start_time}${t.end_time}${t.place}`);
+  return `<section class="poster" aria-label="Prochain entraînement"><div class="pl"><div class="kick">Prochain entraînement</div>
+      <h3>${longDate(t0.date)}</h3>
+      ${common ? `<div class="pmeta">${esc(t0.start_time)} – ${esc(t0.end_time)}${t0.place ? ' · ' + esc(t0.place) : ''}</div>` : ''}
+      <div class="grps">${list.map(t => `<div class="pgrp" style="--c:${cmap.get(leadKey(t))}">
+        <button class="open" data-open="${t.id}"><small>${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : esc(t.theme || 'Entraînement')}</small>
+          <b>${esc(t.title)}</b>${common ? '' : `<em>${esc(t.start_time)} – ${esc(t.end_time)} · ${placeShort(t.place)}</em>`}
+          ${t.theme && t.leads.length ? `<em>${esc(t.theme)}</em>` : ''}</button>
+        <div class="gf"><span>${regCount(t)}</span>${regButton(t, t.registered, 'btn')}</div></div>`).join('')}</div></div>
+    <div class="aside"><div class="big">${d.getDate()}</div><div class="mo">${MONTH[d.getMonth()]}</div>${common ? mapLink(t0.place) : ''}</div></section>`;
+}
 
 async function renderPlanning() {
-  const end = addDays(weekStart, 6);
-  const list = await api(`/trainings?from=${iso(weekStart)}&to=${iso(end)}`);
-  const days = [...new Set(list.map(t => t.date))], today = iso(new Date());
-  const label = weekStart.getMonth() === end.getMonth()
-    ? `${weekStart.getDate()} au ${end.getDate()} ${MONTH[end.getMonth()]} ${end.getFullYear()}`
-    : `${weekStart.getDate()} ${MONTH[weekStart.getMonth()]} au ${end.getDate()} ${MONTH[end.getMonth()]} ${end.getFullYear()}`;
+  const y = monthStart.getFullYear(), mo = monthStart.getMonth(), today = iso(new Date());
+  const [list, ahead] = await Promise.all([
+    api(`/trainings?from=${iso(monthStart)}&to=${iso(new Date(y, mo + 1, 0))}`),
+    api(`/trainings?from=${today}&to=${iso(addDays(new Date(), 120))}`)]);
+  const star = ahead.find(t => !t.cancelled)?.date, next = ahead.filter(t => t.date === star && !t.cancelled);
+  const cmap = colorMap([...list, ...next]);
+  const lead = (monthStart.getDay() + 6) % 7, len = new Date(y, mo + 1, 0).getDate();
+  let cells = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dimanche'].map((d, i) => `<div class="wd${i === 6 ? ' sun' : ''}">${d}</div>`).join('');
+  for (let i = 0; i < Math.ceil((lead + len) / 7) * 7; i++) {
+    const n = i - lead + 1, k = `${y}-${pad(mo + 1)}-${pad(n)}`, day = list.filter(t => t.date === k);
+    const inside = n >= 1 && n <= len, wide = i % 7 === 6;
+    cells += `<div class="cell${inside ? '' : ' out'}${k === today ? ' today' : ''}${wide ? ' sun' : ''}${day.length ? ' has' : ''}">${!inside ? ''
+      : day.length && wide ? dayTile(day, cmap, star)
+      : `<span class="num">${n}</span>${day.map(t => `<button class="chip" data-open="${t.id}" style="--c:${cmap.get(leadKey(t))}">${esc(t.title)}</button>`).join('')}`}</div>`;
+  }
+  // Sur téléphone, les jours hors dimanche qui ont des séances passent aussi en case complète.
+  const keys = [...new Set(list.map(t => t.date))];
   main.dataset.view = 'planning';
   main.innerHTML = `<div class="wrap">
-    <div class="wk"><h2>Semaine du ${label}</h2>
+    <div class="wk"><h2><small>Planning du mois</small>${MONTH[mo]} ${y}</h2>
       <div class="row">
-        <button class="icon" data-wk="-1" aria-label="Semaine précédente">‹</button>
-        <button class="btn alt small" data-wk="0">Cette semaine</button>
-        <button class="icon" data-wk="1" aria-label="Semaine suivante">›</button>
-        ${canEdit() ? '<button class="btn small" id="new-t">+ Entraînement</button><button class="btn alt small" id="new-s">+ Série</button>' : ''}
+        <button class="rnd" data-mo="-1" aria-label="Mois précédent">‹</button>
+        <button class="btn alt" data-mo="0">Ce mois-ci</button>
+        <button class="rnd" data-mo="1" aria-label="Mois suivant">›</button>
+        ${canEdit() ? '<button class="btn" id="new-t">+ Entraînement</button><button class="btn alt" id="new-s">+ Série</button>' : ''}
       </div></div>
-    ${days.length ? days.map(d => { const x = parse(d); return `<div class="day${d === today ? ' today' : ''}">
-        <div class="dn"><b>${x.getDate()}</b><span>${DAY[(x.getDay() + 6) % 7]}</span></div>
-        <div class="ents">${list.filter(t => t.date === d).map(t => card(t, list)).join('')}</div></div>`; }).join('')
-      : '<p class="empty">Aucun entraînement cette semaine.</p>'}
+    ${next.length ? poster(next, cmap) : ''}
+    <h3 class="sub">Tout le mois</h3>
+    ${list.length ? `<div class="cal">${cells}</div>
+      <div class="mlist">${keys.map(k => dayTile(list.filter(t => t.date === k), cmap, star)).join('')}</div>
+      <div class="legend">${[...new Set(list.map(leadKey))].sort((a, b) => a.localeCompare(b)).map(k => `<span style="--c:${cmap.get(k)}"><i></i>${esc(k)}</span>`).join('')}</div>`
+      : '<p class="empty">Aucun entraînement ce mois-ci.</p>'}
   </div>`;
 }
 
@@ -159,10 +191,10 @@ async function showTraining(id) {
     <h3>Référents</h3>
     <div class="people">${t.leads.length ? t.leads.map(l => `<span>${avatar(l)}${esc(l.name)}</span>`).join('') : '<span class="muted">À définir</span>'}</div>
     <h3>Inscrits · ${t.registrants.length}</h3>
-    ${t.open ? `<div class="acts reg">${regButton(t, t.registered)}${t.registered ? '<span>Tu es inscrit.</span>' : ''}</div>` : ''}
+    ${t.open ? `<div class="acts reg">${regButton(t, t.registered, 'btn', 'Je ne viens plus')}${t.registered ? '<span>Tu es inscrit.</span>' : ''}</div>` : ''}
     <div class="people">${t.registrants.map(r => `<span>${avatar(r)}${esc(r.name)}${lvl(r.level)}</span>`).join('') || '<span class="muted">Personne pour l’instant.</span>'}</div>
     <h3>Programme${total ? ` · ${total} min` : ''}</h3>
-    ${t.program.length ? `<ol class="prog">${t.program.map(p => `<li><span class="d">${p.minutes}′</span>
+    ${t.program.length ? `<ol class="prog">${t.program.map(p => `<li><span class="d">${p.minutes ? `${p.minutes}′` : '•'}</span>
       <div>${p.exercise_id ? `<a href="#exercice-${p.exercise_id}">${esc(p.label)}</a>` : esc(p.label)}${p.note ? `<small>${esc(p.note)}</small>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">Programme pas encore défini.</p>'}
     ${t.gear ? `<h3>Matériel à prévoir</h3><p class="pre">${esc(t.gear)}</p>` : ''}
     ${t.history ? `<h3>Historique</h3><div class="hist">${t.history.map(h =>
@@ -177,7 +209,7 @@ async function editForm(t, series = false) {
   [exercises, larps] = await Promise.all([api('/exercises'), api('/larps')]);
   const larpOptions = larps.filter(l => l.end_date >= iso(new Date()) || l.id === t?.larp_id);
   const leads = users.filter(u => u.role !== 'member'), sel = new Set((t?.leads || []).map(l => l.id));
-  const defDate = iso(weekStart) <= iso(new Date()) && iso(new Date()) <= iso(addDays(weekStart, 6)) ? iso(new Date()) : iso(weekStart);
+  const defDate = iso(monthStart) <= iso(new Date()) && monthStart.getMonth() === new Date().getMonth() ? iso(new Date()) : iso(monthStart);
   openSheet(`<button class="icon x" data-close aria-label="Fermer">×</button>
     <h2 id="sheet-title">${series ? 'Nouvelle série' : t?.id ? 'Modifier l’entraînement' : 'Nouvel entraînement'}</h2>
     ${series ? '<p class="muted">Une séance est créée chaque semaine sur la période ; chacune reste modifiable ensuite.</p>' : ''}
@@ -189,8 +221,8 @@ async function editForm(t, series = false) {
            <label>Du<input type="date" name="from" required value="${defDate}"></label><label>Au<input type="date" name="to" required></label></div>`
         : `<label>Date<input type="date" name="date" required value="${esc(t?.date || defDate)}"></label>`}
       <div class="grid2">
-        <label>Début<input type="time" name="start_time" required value="${esc(t?.start_time || '19:30')}"></label>
-        <label>Fin<input type="time" name="end_time" required value="${esc(t?.end_time || '22:00')}"></label>
+        <label>Début<input type="time" name="start_time" required value="${esc(t?.start_time || '14:30')}"></label>
+        <label>Fin<input type="time" name="end_time" required value="${esc(t?.end_time || '18:00')}"></label>
         <label>Niveau conseillé<select name="level"><option value="">Tous niveaux</option>
           ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${t?.level === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       </div>
@@ -234,7 +266,7 @@ async function save(form, t, series) {
   try {
     if (series) {
       const r = await api('/series', { method: 'POST', body: { ...body, weekday: Number(body.weekday) } });
-      weekStart = monday(parse(r.dates[0]));
+      monthStart = firstOfMonth(parse(r.dates[0]));
       closeSheet(); await renderPlanning();
       toast(`${r.created} séances créées`);
     } else if (t?.id) {
@@ -243,7 +275,7 @@ async function save(form, t, series) {
       toast('Modifications enregistrées');
     } else {
       const n = await api('/trainings', { method: 'POST', body });
-      weekStart = monday(parse(n.date));
+      monthStart = firstOfMonth(parse(n.date));
       await renderPlanning();
       location.hash = 'entrainement-' + n.id;
       toast('Entraînement créé');
@@ -596,8 +628,8 @@ document.addEventListener('click', async e => {
     if (el.id === 'veil' || el.hasAttribute('data-close')) return closeSheet();
     if (el.dataset.open) return void (location.hash = 'entrainement-' + el.dataset.open);
     if (el.dataset.back) return await showTraining(el.dataset.back);
-    if (el.dataset.wk) {
-      weekStart = el.dataset.wk === '0' ? monday(new Date()) : addDays(weekStart, 7 * Number(el.dataset.wk));
+    if (el.dataset.mo) {
+      monthStart = el.dataset.mo === '0' ? firstOfMonth(new Date()) : new Date(monthStart.getFullYear(), monthStart.getMonth() + Number(el.dataset.mo), 1);
       return await renderPlanning();
     }
     if (el.id === 'new-t') return await editForm(null);
