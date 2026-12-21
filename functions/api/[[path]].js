@@ -4,7 +4,7 @@
 // Bot (facultatif, désactivé si absent) : DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, DISCORD_PUBLIC_KEY, CRON_SECRET.
 import { Invalid, ROLES, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
   cleanExercise, cleanBlocks, blocksText, parisDate, frDate, verifyDiscord, discordMessage, sameString,
-  cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, LARP_STATUS } from '../../src/lib.js';
+  cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, cleanPlace, LARP_STATUS } from '../../src/lib.js';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
@@ -760,6 +760,53 @@ async function deleteGear({ env, me, params: [gid] }) {
   return json(await loadLarp(env, g.larp_id));
 }
 
+// ---------- lieux ----------
+// Géocodage par Nominatim (OpenStreetMap), une fois à l'enregistrement. Échec → lieu sans carte, jamais d'erreur.
+async function geocode(address) {
+  if (!address) return [null, null];
+  try {
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(address),
+      { headers: { 'user-agent': 'salle-d-armes/1.0 (association GN)', 'accept-language': 'fr' } });
+    const [hit] = r.ok ? await r.json() : [];
+    return hit ? [Number(hit.lat), Number(hit.lon)] : [null, null];
+  } catch { return [null, null]; }
+}
+
+async function listPlaces({ env }) {
+  return json((await env.DB.prepare('SELECT id, name, address, info, lat, lon FROM places ORDER BY name').all()).results);
+}
+
+async function savePlace({ env, me, body, params: [id] }) {
+  requireEdit(me);
+  const p = cleanPlace(body);
+  const old = id ? await env.DB.prepare('SELECT * FROM places WHERE id = ?').bind(id).first() : null;
+  if (id && !old) return fail(404, 'Lieu introuvable.');
+  if (await env.DB.prepare('SELECT 1 FROM places WHERE name = ? AND id IS NOT ?').bind(p.name, id ?? null).first()) throw new Invalid('Ce lieu existe déjà.');
+  const [lat, lon] = old && old.address === p.address ? [old.lat, old.lon] : await geocode(p.address);
+  const st = [];
+  if (old) {
+    st.push(env.DB.prepare('UPDATE places SET name = ?, address = ?, info = ?, lat = ?, lon = ? WHERE id = ?').bind(p.name, p.address, p.info, lat, lon, id));
+    for (const [k, label] of [['name', 'nom'], ['address', 'adresse'], ['info', 'informations']])
+      if (old[k] !== p[k]) st.push(auditStmt(env, me.id, 'lieu', id, label, old[k], p[k]));
+    // Les évènements désignent le lieu par son nom : un renommage les suit.
+    if (old.name !== p.name) st.push(
+      env.DB.prepare('UPDATE trainings SET place = ? WHERE place = ?').bind(p.name, old.name),
+      env.DB.prepare('UPDATE larps SET place = ? WHERE place = ?').bind(p.name, old.name));
+  } else st.push(
+    env.DB.prepare('INSERT INTO places (name, address, info, lat, lon) VALUES (?, ?, ?, ?, ?)').bind(p.name, p.address, p.info, lat, lon),
+    env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'lieu', (SELECT max(id) FROM places), 'création', NULL, ?)`).bind(me.id, p.name));
+  await env.DB.batch(st);
+  return listPlaces({ env });
+}
+
+async function deletePlace({ env, me, params: [id] }) {
+  requireEdit(me);
+  const old = await env.DB.prepare('SELECT name FROM places WHERE id = ?').bind(id).first();
+  if (!old) return fail(404, 'Lieu introuvable.');
+  await env.DB.batch([env.DB.prepare('DELETE FROM places WHERE id = ?').bind(id), auditStmt(env, me.id, 'lieu', id, 'suppression', old.name, null)]);
+  return listPlaces({ env });
+}
+
 // ---------- journal global ----------
 async function history({ env, me, url }) {
   requireEdit(me);
@@ -793,6 +840,10 @@ const ROUTES = [
   ['POST', /^\/carpools\/(\d+)\/seat$/, setSeat],
   ['POST', /^\/larps\/(\d+)\/gear$/, addGear],
   ['DELETE', /^\/gear\/(\d+)$/, deleteGear],
+  ['GET', /^\/places$/, listPlaces],
+  ['POST', /^\/places$/, savePlace],
+  ['PUT', /^\/places\/(\d+)$/, savePlace],
+  ['DELETE', /^\/places\/(\d+)$/, deletePlace],
   ['GET', /^\/weapons$/, listWeapons],
   ['POST', /^\/weapons$/, addWeapon],
   ['PUT', /^\/weapons\/(\d+)$/, renameWeapon],

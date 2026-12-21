@@ -6,7 +6,7 @@ const main = $('#main'), sheet = $('#sheet');
 
 let me = null, users = null, cur = null, prog = [], histType = '';
 let exercises = null, exFilter = { q: '', w: '', l: '' }, curEx = null, blocks = [];
-let larps = [], curLarp = null;
+let larps = [], curLarp = null, places = null;
 
 // ---------- dates (heure locale) ----------
 const DAY = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
@@ -96,6 +96,22 @@ const regButton = (t, registered, cls = 'btn small', offLabel = '✓ Inscrit') =
 const regCount = t => `${t.reg_count || 'aucun'} inscrit${t.reg_count > 1 ? 's' : ''}${t.registered ? ' · dont toi' : ''}`;
 const placeShort = p => esc(String(p || '').split(',')[0]);
 const mapLink = p => p ? `<a class="map" href="https://www.openstreetmap.org/search?query=${encodeURIComponent(p)}" target="_blank" rel="noopener">Itinéraire ↗</a>` : '';
+// Lieu enregistré dont le nom correspond au texte saisi sur l'évènement.
+const placeOf = name => name && places?.find(p => p.name === name);
+const loadPlaces = async () => (places = await api('/places'));
+const placesList = () => `<datalist id="places-list">${(places || []).map(p => `<option value="${esc(p.name)}">`).join('')}</datalist>`;
+// Aperçu OpenStreetMap interactif (déplacement, zoom) centré sur le lieu.
+function placeCard(name) {
+  if (!name) return '';
+  const p = placeOf(name);
+  if (!p) return `<h3>Lieu</h3><p>${esc(name)} ${mapLink(name).replace('class="map"', 'class="ext"')}</p>`;
+  const dx = 0.008, dy = 0.004, bbox = [p.lon - dx, p.lat - dy, p.lon + dx, p.lat + dy].join(',');
+  const go = p.lat != null ? `https://www.openstreetmap.org/directions?route=%3B${p.lat}%2C${p.lon}` : `https://www.openstreetmap.org/search?query=${encodeURIComponent(p.address || p.name)}`;
+  return `<h3>Lieu</h3><div class="place"><b>${esc(p.name)}</b>${p.address ? `<span>${esc(p.address)}</span>` : ''}
+      ${p.info ? `<p class="pre">${esc(p.info)}</p>` : ''}<a class="ext" href="${go}" target="_blank" rel="noopener">Itinéraire ↗</a></div>
+    ${p.lat != null ? `<iframe class="osm" title="Plan : ${esc(p.name)}" loading="lazy"
+      src="https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${p.lat},${p.lon}"></iframe>` : ''}`;
+}
 const same = (list, f) => list.every(t => f(t) === f(list[0]));
 
 // Une case de jour : un bandeau commun, une ligne par séance.
@@ -177,17 +193,19 @@ function closeSheet(updateHash = true) {
 }
 
 async function showTraining(id) {
-  const t = cur = await api('/trainings/' + id);
+  const [t] = await Promise.all([api('/trainings/' + id), loadPlaces()]);
+  cur = t;
   const total = t.program.reduce((a, p) => a + p.minutes, 0);
   const kicker = [t.theme, t.level && `niveau ${t.level} conseillé`].filter(Boolean).map(esc).join(' · ');
   openSheet(`<button class="icon x" data-close aria-label="Fermer">×</button>
     ${kicker ? `<div class="kicker">${kicker}</div>` : ''}
     <h2 id="sheet-title">${esc(t.title)}${t.cancelled ? ' <span class="tagc">Annulé</span>' : ''}</h2>
     <div class="facts"><span><b>${longDate(t.date)}</b>, ${esc(t.start_time)} – ${esc(t.end_time)}</span>
-      ${t.place ? `<span>${esc(t.place)}</span>` : ''}${t.series_id ? '<span>Séance d’une série</span>' : ''}
+      ${t.place ? `<span>${placeShort(t.place)}</span>` : ''}${t.series_id ? '<span>Séance d’une série</span>' : ''}
       ${t.larp_id ? `<span>Préparation de <a href="#gn-${t.larp_id}">${esc(t.larp_name)}</a></span>` : ''}</div>
     ${canEdit() ? `<div class="acts"><button class="btn" id="edit">Modifier</button>
       <button class="btn warn" id="toggle-cancel">${t.cancelled ? 'Rétablir la séance' : 'Annuler la séance'}</button></div>` : ''}
+    ${placeCard(t.place)}
     <h3>Référents</h3>
     <div class="people">${t.leads.length ? t.leads.map(l => `<span>${avatar(l)}${esc(l.name)}</span>`).join('') : '<span class="muted">À définir</span>'}</div>
     <h3>Inscrits · ${t.registrants.length}</h3>
@@ -206,7 +224,7 @@ const payload = (t, extra = {}) => ({ ...t, leads: t.leads.map(l => l.id), ...ex
 // ---------- formulaire entraînement / série ----------
 async function editForm(t, series = false) {
   users ??= await api('/users');
-  [exercises, larps] = await Promise.all([api('/exercises'), api('/larps')]);
+  [exercises, larps] = await Promise.all([api('/exercises'), api('/larps'), loadPlaces()]);
   const larpOptions = larps.filter(l => l.end_date >= iso(new Date()) || l.id === t?.larp_id);
   const leads = users.filter(u => u.role !== 'member'), sel = new Set((t?.leads || []).map(l => l.id));
   const defDate = iso(monthStart) <= iso(new Date()) && monthStart.getMonth() === new Date().getMonth() ? iso(new Date()) : iso(monthStart);
@@ -226,7 +244,7 @@ async function editForm(t, series = false) {
         <label>Niveau conseillé<select name="level"><option value="">Tous niveaux</option>
           ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${t?.level === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       </div>
-      <label>Lieu<input name="place" maxlength="160" value="${esc(t?.place)}"></label>
+      <label>Lieu<input name="place" maxlength="160" value="${esc(t?.place)}" list="places-list" autocomplete="off"></label>${placesList()}
       <label>Préparation d’un GN<select name="larp_id"><option value="">Aucun</option>
         ${larpOptions.map(l => `<option value="${l.id}" ${l.id === t?.larp_id ? 'selected' : ''}>${esc(l.name)} (${dateRange(l.start_date, l.end_date)})</option>`).join('')}</select></label>
       <fieldset><legend>Référents</legend><div class="checks">${leads.map(u =>
@@ -449,7 +467,8 @@ async function renderLarps() {
 }
 
 async function renderLarp(id) {
-  const l = curLarp = await api('/larps/' + id);
+  const [l] = await Promise.all([api('/larps/' + id), loadPlaces()]);
+  curLarp = l;
   const group = s => l.participants.filter(p => p.status === s);
   const people = list => list.map(p => `<span>${avatar(p)}${esc(p.name)}${lvl(p.level)}</span>`).join('');
   const lend = l.gear.filter(g => g.kind === 'lend'), need = l.gear.filter(g => g.kind === 'need');
@@ -461,13 +480,14 @@ async function renderLarp(id) {
     <a href="#gn" class="back">← Tous les GN</a>
     <div class="kicker">${dateRange(l.start_date, l.end_date)}</div>
     <h2 class="extitle">${esc(l.name)}</h2>
-    <div class="facts">${l.place ? `<span>${esc(l.place)}</span>` : ''}
+    <div class="facts">${l.place ? `<span>${placeShort(l.place)}</span>` : ''}
       ${l.url ? `<span><a href="${esc(l.url)}" target="_blank" rel="noopener">Site de l’organisation</a></span>` : ''}</div>
     ${canEdit() ? '<div class="acts"><button class="btn" id="gn-edit">Modifier</button><button class="btn alt" id="gn-train">+ Entraînement de préparation</button></div>' : ''}
     <h3>Ma participation</h3>
     <div class="seg" role="group" aria-label="Ma participation">${[['', 'Pas concerné'], ...Object.entries(PART)].map(([k, v]) =>
       `<button class="${(l.my_status || '') === k ? 'on' : ''}" data-part="${k}" aria-pressed="${(l.my_status || '') === k}">${v}</button>`).join('')}</div>
     ${l.description ? `<div class="md exbody">${md(l.description)}</div>` : ''}
+    ${placeCard(l.place)}
     <h3>Participants · ${l.participants.length}</h3>
     ${l.participants.length ? Object.entries(PART).reverse().map(([k, v]) => group(k).length
       ? `<p class="grp">${v} · ${group(k).length}</p><div class="people">${people(group(k))}</div>` : '').join('') : '<p class="muted">Personne pour l’instant.</p>'}
@@ -503,7 +523,8 @@ async function renderLarp(id) {
   send($('#gf'), `/larps/${id}/gear`);
 }
 
-function larpForm(l) {
+async function larpForm(l) {
+  await loadPlaces();
   main.dataset.view = 'gn-form';
   main.innerHTML = `<div class="wrap narrow">
     <button type="button" class="back" data-go="${l ? 'gn-' + l.id : 'gn'}">← Retour sans enregistrer</button>
@@ -512,7 +533,7 @@ function larpForm(l) {
       <label>Nom<input name="name" required maxlength="120" value="${esc(l?.name)}"></label>
       <div class="grid2"><label>Début<input type="date" name="start_date" required value="${esc(l?.start_date)}"></label>
         <label>Fin<input type="date" name="end_date" required value="${esc(l?.end_date)}"></label></div>
-      <label>Lieu<input name="place" maxlength="160" value="${esc(l?.place)}"></label>
+      <label>Lieu<input name="place" maxlength="160" value="${esc(l?.place)}" list="places-list" autocomplete="off"></label>${placesList()}
       <label>Site de l’organisation<input type="url" name="url" maxlength="300" value="${esc(l?.url)}" placeholder="https://…"></label>
       <label>Description (titres #, listes -, **gras**)<textarea name="description" rows="8" maxlength="5000">${esc(l?.description)}</textarea></label>
       <p class="err" id="lerr" role="alert"></p>
@@ -533,7 +554,7 @@ async function renderHistory() {
   const rows = await api('/history' + (histType ? '?type=' + encodeURIComponent(histType) : ''));
   main.dataset.view = 'historique';
   main.innerHTML = `<div class="wrap"><div class="wk"><h2>Historique des modifications</h2></div>
-    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['gn', 'GN'], ['arme', 'Armes']]
+    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['gn', 'GN'], ['arme', 'Armes'], ['lieu', 'Lieux']]
       .map(([v, l]) => `<option value="${v}" ${v === histType ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     ${rows.length ? `<div class="scroll"><table><thead><tr><th>Date</th><th>Auteur</th><th>Objet</th><th>Champ</th><th>Changement</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${when(r.at)}</td><td>${esc(r.actor)}</td>
@@ -557,7 +578,7 @@ const TIER = ['Aucune', 'Initié', 'Confirmé', 'Maître'];
 const lvl = n => n ? `<span class="lvl" title="${esc(LEVEL[n - 1])}">N${n}</span>` : '';
 
 async function renderMembers() {
-  const [list, weapons] = await Promise.all([api('/users'), api('/weapons')]);
+  const [list, weapons] = await Promise.all([api('/users'), api('/weapons'), loadPlaces()]);
   users = list;
   main.dataset.view = 'membres';
   main.innerHTML = `<div class="wrap"><div class="wk"><h2>Membres</h2></div>
@@ -572,12 +593,25 @@ async function renderMembers() {
     <p class="muted">Liste des armes pour lesquelles on attribue une maîtrise. Modifier un nom le change partout.</p>
     <div class="weapons">${weapons.map(w => `<input data-weapon="${w.id}" value="${esc(w.name)}" aria-label="Nom de l’arme" maxlength="60">`).join('')}</div>
     <form id="wf" class="row"><input name="name" placeholder="Nouvelle arme" maxlength="60" aria-label="Nouvelle arme" style="max-width:260px"><button class="btn small">Ajouter</button></form>
+    <h3>Lieux</h3>
+    <p class="muted">Proposés dans le champ « Lieu » des entraînements et des GN ; la fiche affiche alors l’adresse, les informations et le plan. Renommer un lieu met à jour les évènements qui l’utilisent.</p>
+    <div class="places">${[...places, null].map(placeForm).join('')}</div>
   </div>`;
   $('#wf').onsubmit = async e => {
     e.preventDefault();
     try { await api('/weapons', { method: 'POST', body: { name: e.target.name.value } }); toast('Arme ajoutée'); await renderMembers(); }
     catch (err) { toast(err.message); }
   };
+}
+
+function placeForm(p) {
+  return `<form class="placef" data-place="${p?.id || ''}">
+    <div class="grid2"><label>Nom<input name="name" required maxlength="160" value="${esc(p?.name)}" placeholder="${p ? '' : 'Nouveau lieu'}"></label>
+      <label>Adresse<input name="address" maxlength="300" value="${esc(p?.address)}" placeholder="12 rue des Lices, 69000 Lyon"></label></div>
+    <label>Informations supplémentaires<textarea name="info" rows="2" maxlength="1000" placeholder="Accès, parking, salle, code…">${esc(p?.info)}</textarea></label>
+    <div class="row">${p ? `<small class="muted">${p.lat != null ? 'Localisé sur le plan' : p.address ? 'Adresse introuvable sur le plan : précise-la' : 'Sans adresse'}</small>` : ''}
+      <button class="btn small">${p ? 'Enregistrer' : 'Ajouter le lieu'}</button>
+      ${p ? `<button type="button" class="btn alt small" data-delplace="${p.id}">Supprimer</button>` : ''}</div></form>`;
 }
 
 // ---------- profil ----------
@@ -658,8 +692,8 @@ document.addEventListener('click', async e => {
       if (cur?.id === Number(el.dataset.reg)) await showTraining(cur.id);
       return;
     }
-    if (el.id === 'new-gn') return larpForm(null);
-    if (el.id === 'gn-edit') return larpForm(curLarp);
+    if (el.id === 'new-gn') return await larpForm(null);
+    if (el.id === 'gn-edit') return await larpForm(curLarp);
     if (el.id === 'gn-train') return await editForm({ larp_id: curLarp.id, title: `Préparation ${curLarp.name}`.slice(0, 120), theme: 'Préparation GN' });
     if (el.dataset.part !== undefined) {
       await api(`/larps/${curLarp.id}/participation`, { method: 'PUT', body: { status: el.dataset.part } });
@@ -671,6 +705,10 @@ document.addEventListener('click', async e => {
       return await renderLarp(curLarp.id);
     }
     if (el.dataset.delcar) { await api('/carpools/' + el.dataset.delcar, { method: 'DELETE', body: {} }); toast('Covoiturage retiré'); return await renderLarp(curLarp.id); }
+    if (el.dataset.delplace) {
+      if (!confirm('Supprimer ce lieu ? Les évènements gardent son nom, sans le plan.')) return;
+      places = await api('/places/' + el.dataset.delplace, { method: 'DELETE', body: {} }); toast('Lieu supprimé'); return await renderMembers();
+    }
     if (el.dataset.delgear) { await api('/gear/' + el.dataset.delgear, { method: 'DELETE', body: {} }); toast('Annonce retirée'); return await renderLarp(curLarp.id); }
     if (el.dataset.go) return location.hash === '#' + el.dataset.go ? route() : void (location.hash = el.dataset.go);
     if (el.id === 'new-ex') return exerciseForm(null);
@@ -695,6 +733,19 @@ document.addEventListener('click', async e => {
     }
     if (el.id === 'logout') { await api('/auth/logout', { method: 'POST', body: {} }); me = null; return renderLogin(); }
   } catch (err) { toast(err.message); el.disabled = false; }
+});
+
+document.addEventListener('submit', async e => {
+  const f = e.target.closest('.placef');
+  if (!f) return;
+  e.preventDefault();
+  const id = f.dataset.place;
+  try {
+    places = await api('/places' + (id ? '/' + id : ''), { method: id ? 'PUT' : 'POST', body: Object.fromEntries(new FormData(f)) });
+    const p = places.find(x => x.name === f.name.value.trim());
+    toast(p && p.address && p.lat == null ? 'Lieu enregistré, mais adresse introuvable sur le plan' : id ? 'Lieu enregistré' : 'Lieu ajouté');
+    await renderMembers();
+  } catch (err) { toast(err.message); }
 });
 
 document.addEventListener('input', e => {

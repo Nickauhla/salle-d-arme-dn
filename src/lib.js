@@ -179,6 +179,13 @@ export function cleanGear(b = {}) {
   return g;
 }
 
+// ---------- lieux ----------
+export function cleanPlace(b = {}) {
+  const p = { name: str(b.name, 160), address: str(b.address, 300), info: str(b.info, 1000) };
+  if (!p.name) throw new Invalid('Le nom du lieu est obligatoire.');
+  return p;
+}
+
 // ---------- niveaux et maîtrises ----------
 export const MASTERY_MIN_LEVEL = 3;
 
