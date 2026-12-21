@@ -685,7 +685,7 @@ function groupsHtml(l) {
       ${g.members.length ? `<div class="gpeople">${g.members.map(m => chip(m, g)).join('')}</div>` : leader(g) ? '' : '<p class="muted">Personne pour l’instant.</p>'}
       ${l.my_status && (l.join || l.manage) ? (mine?.id === g.id ? '<button class="btn alt small" data-gjoin="">Quitter ce groupe</button>'
         : `<button class="btn ${mine ? 'alt ' : ''}small" data-gjoin="${g.id}">${mine ? 'Changer pour ce groupe' : 'Rejoindre'}</button>`) : ''}
-      ${l.manage ? `<form class="gadd" data-gadd="${g.id}"><input name="name" maxlength="80" required placeholder="Personne hors site" aria-label="Ajouter une personne hors site au groupe ${esc(g.name)}">
+      ${l.manage ? `<form class="gadd" data-gadd="${g.id}"><input name="name" maxlength="80" required placeholder="Nom du membre" aria-label="Ajouter un membre au groupe ${esc(g.name)}">
         <button class="btn alt small">Ajouter</button></form>` : ''}
     </section>`;
   const hint = !l.groups.length ? (l.manage ? 'Aucun groupe pour l’instant : crée le premier ci-dessous.' : 'Aucun groupe pour l’instant.')
