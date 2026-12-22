@@ -42,6 +42,12 @@ function toast(text) {
   const t = $('#toast'); t.textContent = text; t.classList.add('on');
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), Math.max(2500, text.length * 60));
 }
+// Remplace confirm() : <dialog> natif (Échap et Annuler renvoient false).
+function ask(text, title = 'Confirmer la suppression') {
+  const d = $('#ask'); d.querySelector('h3').textContent = title; d.querySelector('p').textContent = text;
+  d.returnValue = ''; d.showModal();
+  return new Promise(r => d.addEventListener('close', () => r(d.returnValue === 'ok'), { once: true }));
+}
 
 // ---------- verrous d'édition ----------
 // Un entraînement ou un GN existant n'est modifié que par un onglet à la fois ; le serveur refuse les autres.
@@ -1036,7 +1042,7 @@ document.addEventListener('click', async e => {
       return toast('Séance mise à jour');
     }
     if (el.id === 'del-t') {
-      if (!confirm('Supprimer définitivement cette séance ? Son annonce Discord est supprimée aussi.')) return;
+      if (!await ask('Supprimer définitivement cette séance ? Son annonce Discord est supprimée aussi.')) return;
       await api('/trainings/' + cur.id, { method: 'DELETE', body: {} });
       closeSheet();
       await renderPlanning();
@@ -1079,7 +1085,7 @@ document.addEventListener('click', async e => {
     if (el.dataset.gedit) return editGroup(Number(el.dataset.gedit));
     if (el.dataset.gdel) {
       const g = curLarp.groups.find(x => x.id === Number(el.dataset.gdel));
-      if (!confirm(`Supprimer le groupe « ${g.name} » ? Ses membres repassent sans groupe, les personnes hors site sont retirées.`)) return;
+      if (!await ask(`Supprimer le groupe « ${g.name} » ? Ses membres repassent sans groupe, les personnes hors site sont retirées.`)) return;
       await api(`/larps/${curLarp.id}/groups/${g.id}`, { method: 'DELETE', body: {} }); toast('Groupe supprimé'); return await renderLarp(curLarp.id);
     }
     if (el.dataset.delcar) { await api('/carpools/' + el.dataset.delcar, { method: 'DELETE', body: {} }); toast('Covoiturage retiré'); return await renderLarp(curLarp.id); }
@@ -1091,14 +1097,14 @@ document.addEventListener('click', async e => {
     }
     if (el.hasAttribute('data-placecancel')) return await renderMembers();
     if (el.dataset.delplace) {
-      if (!confirm('Supprimer ce lieu ? Les évènements gardent son nom, sans le plan.')) return;
+      if (!await ask('Supprimer ce lieu ? Les évènements gardent son nom, sans le plan.')) return;
       places = await api('/places/' + el.dataset.delplace, { method: 'DELETE', body: {} }); toast('Lieu supprimé'); return await renderMembers();
     }
     if (el.dataset.delgear) { await api('/gear/' + el.dataset.delgear, { method: 'DELETE', body: {} }); toast('Annonce retirée'); return await renderLarp(curLarp.id); }
     if (el.dataset.go) return location.hash === '#' + el.dataset.go ? route() : void (location.hash = el.dataset.go);
     if (el.id === 'new-ex') { await loadCats(); return exerciseForm(null); }
     if (el.id === 'ex-del') {
-      if (!confirm('Supprimer définitivement cette fiche ? Les programmes qui la citent gardent son nom, sans le lien.')) return;
+      if (!await ask('Supprimer définitivement cette fiche ? Les programmes qui la citent gardent son nom, sans le lien.')) return;
       await api('/exercises/' + curEx.id, { method: 'DELETE', body: {} });
       toast('Fiche supprimée');
       return void (location.hash = 'exercices');
@@ -1224,7 +1230,7 @@ document.addEventListener('change', async e => {
 });
 
 document.addEventListener('keydown', e => {
-  const pick = e.target.name === 'place' && e.target.closest('.placepick'), list = pick?.querySelector('.sugg');
+  const pick = e.target.name === 'place' ? e.target.closest('.placepick') : null, list = pick?.querySelector('.sugg');
   if (list && !list.hidden) {
     const opts = [...list.children], cur = opts.findIndex(o => o.getAttribute('aria-selected') === 'true');
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1237,7 +1243,8 @@ document.addEventListener('keydown', e => {
     if (e.key === 'Enter' && cur >= 0) { e.preventDefault(); return pickPlace(pick, cur); }
     if (e.key === 'Escape') { e.stopPropagation(); return closeSugg(pick); }
   }
-  if (e.key === 'Escape' && document.body.classList.contains('open')) closeSheet();
+  // Échap sur la boîte de confirmation ne ferme qu'elle, pas le panneau dessous.
+  if (e.key === 'Escape' && document.body.classList.contains('open') && !$('#ask').open) closeSheet();
 });
 // mousedown plutôt que click : choisir avant que le champ perde le focus.
 document.addEventListener('mousedown', e => {
