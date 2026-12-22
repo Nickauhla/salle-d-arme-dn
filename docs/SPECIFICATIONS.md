@@ -243,7 +243,7 @@ Les six lots sont en ligne sur [salle-d-arme-dn.pages.dev](https://salle-d-arme-
 
 | Commit | Évolution |
 | --- | --- |
-| à venir | Avis sur les entraînements : demande en MP le soir, fil privé membre / référents sur la fiche |
+| 3b6f115 | Avis sur les entraînements : demande en MP le soir, fil privé membre / référents sur la fiche |
 | 537ba0d | Journal global : une page par jour |
 | cadb235 | Bibliothèque (exercice, jeu, référence), refus commentés, groupes réservés aux confirmés, page Niveaux, Google Agenda |
 | f6aaff6 | Avatar et bannière du bot Discord |
