@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { youtubeId, cleanBlocks, cleanExercise, cleanProgram, programText, Invalid } from '../src/lib.js';
+import { youtubeId, cleanBlocks, cleanExercise, cleanProgram, programText, blocksText, Invalid } from '../src/lib.js';
 import { md } from '../public/md.js';
 
 test('YouTube : formats de lien reconnus, le reste refusé', () => {
@@ -48,4 +48,12 @@ test('markdown : mise en forme et HTML échappé', () => {
   assert.equal(md('<script>alert(1)</script>'), '<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>');
   assert.equal(md('[x](javascript:alert(1))'), '<p>[x](javascript:alert(1))</p>');
   assert.equal(md('[doc](https://a.fr/?q="x")'), '<p><a href="https://a.fr/?q=&quot;x&quot;" target="_blank" rel="noopener">doc</a></p>');
+});
+
+test('blocs : résumé pour le journal', () => {
+  const long = 'a'.repeat(61);
+  assert.equal(blocksText([{ type: 'text', content: 'Deux\n\n  lignes' }, { type: 'image', content: '0f8fad5b-d9cb' }, { type: 'video', content: 'dQw4w9WgXcQ' }]),
+    'texte « Deux lignes » · image 0f8fad5b · vidéo dQw4w9WgXcQ');
+  assert.equal(blocksText([{ type: 'text', content: long }]), `texte « ${'a'.repeat(60)}… »`);
+  assert.equal(blocksText([]), '');
 });

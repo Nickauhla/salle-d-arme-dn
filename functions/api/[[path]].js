@@ -609,8 +609,13 @@ async function publishPending(env, origin) {
   const { results } = await env.DB.prepare(
     `SELECT id FROM trainings WHERE discord_message_id IS NULL AND cancelled = 0 AND date BETWEEN ? AND ? ORDER BY date, start_time`)
     .bind(parisDate(), parisDate(7)).all();
-  for (const { id } of results) await syncTraining(env, origin, id);
-  return results.length;
+  // Une annonce en échec (Discord en panne) ne bloque ni les suivantes ni le reste du cron : reprise au prochain passage.
+  let published = 0;
+  for (const { id } of results) {
+    try { await syncTraining(env, origin, id); published++; }
+    catch (e) { console.error('annonce', id, e.message); }
+  }
+  return published;
 }
 
 const discordIds = users => users.map(u => u.id).filter(id => /^\d{17,20}$/.test(id));

@@ -1,0 +1,150 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startApi } from './helpers/api.js';
+import { parisDate, seriesDates } from '../src/lib.js';
+
+let api, geo;
+before(async () => {
+  api = await startApi();
+  // Seul le géocodage (Nominatim) sort sur le réseau ici ; geo règle sa réponse.
+  globalThis.fetch = async url => {
+    if (!String(url).startsWith('https://nominatim.openstreetmap.org/')) throw new Error('réseau interdit : ' + url);
+    if (geo === 'panne') throw new Error('hors ligne');
+    return Response.json(geo ? [geo] : []);
+  };
+  for (const [id, role] of [['admin', 'admin'], ['ref', 'referent'], ['ref2', 'referent'], ['ana', 'member'], ['leo', 'member']]) await api.user(id, role);
+});
+after(() => api?.stop());
+
+const audit = (type, id) => api.all('SELECT actor_id, field, before, after FROM audit_log WHERE object_type = ? AND object_id = ? ORDER BY id', type, String(id));
+const training = (date, extra = {}) => api.call('ref', 'POST', '/trainings', { title: 'Séance', date, start_time: '19:00', end_time: '21:00', ...extra }).then(r => r.data);
+
+test('API lieux : géocodage, doublons, renommage suivi, verrou', async () => {
+  assert.equal((await api.call('ana', 'POST', '/places', { name: 'Gymnase' })).status, 403);
+  geo = { lat: '48.69', lon: '6.18' };
+  const list = (await api.call('ref', 'POST', '/places', { name: 'Gymnase', address: '1 rue X, Nancy' })).data;
+  const g = list.find(p => p.name === 'Gymnase');
+  assert.deepEqual([g.lat, g.lon], [48.69, 6.18]);
+  assert.match((await api.call('ref', 'POST', '/places', { name: 'Gymnase' })).data.error, /existe déjà/);
+  geo = 'panne';   // géocodage en échec : lieu enregistré sans carte, jamais d'erreur
+  const h = (await api.call('ref', 'POST', '/places', { name: 'Halle', address: 'Inconnue' })).data.find(p => p.name === 'Halle');
+  assert.deepEqual([h.lat, h.lon], [null, null]);
+
+  // Renommer suit les entraînements et GN qui désignent le lieu par son nom ; l'adresse inchangée ne re-géocode pas.
+  const t = await training('2099-02-01', { place: 'Gymnase' });
+  await api.call('ref', 'POST', '/larps', { name: 'GN', start_date: '2099-03-01', place: 'Gymnase' });
+  assert.equal((await api.call('ref', 'PUT', `/places/${g.id}`, { name: 'Gymnase Nord', address: '1 rue X, Nancy' })).status, 409);
+  const { data: { token } } = await api.call('ref', 'POST', `/locks/place/${g.id}`);
+  const renamed = (await api.call('ref', 'PUT', `/places/${g.id}`, { name: 'Gymnase Nord', address: '1 rue X, Nancy', lock_token: token })).data.find(p => p.id === g.id);
+  assert.deepEqual([renamed.name, renamed.lat], ['Gymnase Nord', 48.69]);
+  assert.equal((await api.call('ref', 'GET', `/trainings/${t.id}`)).data.place, 'Gymnase Nord');
+  assert.ok((await api.call('ref', 'GET', '/larps')).data.some(l => l.place === 'Gymnase Nord'));
+  assert.deepEqual((await audit('lieu', g.id)).at(-1), { actor_id: 'ref', field: 'nom', before: 'Gymnase', after: 'Gymnase Nord' });
+
+  const { data: { token: t2 } } = await api.call('ref2', 'POST', `/locks/place/${h.id}`);
+  assert.equal((await api.call('ref', 'DELETE', `/places/${h.id}`)).status, 409);
+  await api.call('ref2', 'DELETE', `/locks/place/${h.id}`, { token: t2 });
+  assert.ok(!(await api.call('ref', 'DELETE', `/places/${h.id}`)).data.some(p => p.id === h.id));
+});
+
+test('API armes : création, doublon, renommage suivi par les fiches', async () => {
+  assert.equal((await api.call('ana', 'POST', '/weapons', { name: 'Fléau' })).status, 403);
+  assert.match((await api.call('ref', 'POST', '/weapons', { name: 'Épée' })).data.error, /existe déjà/);
+  const fleau = (await api.call('ref', 'POST', '/weapons', { name: 'Fléau' })).data.find(w => w.name === 'Fléau');
+  const epee = (await api.call('ref', 'GET', '/weapons')).data.find(w => w.name === 'Épée');
+
+  // Catégories stockées par nom : « Épée » renommée, « Épée et bouclier » intacte, à toute position dans la liste.
+  const ex = async weapons => (await api.call('ref', 'POST', '/exercises', { title: 'Ex ' + weapons, weapons })).data.id;
+  const ids = [await ex('Épée'), await ex('Arc, Épée'), await ex('Épée, Épée et bouclier, Arc'), await ex('Épée et bouclier')];
+  assert.match((await api.call('ref', 'PUT', `/weapons/${epee.id}`, { name: 'Fléau' })).data.error, /existe déjà/);
+  await api.call('ref', 'PUT', `/weapons/${epee.id}`, { name: 'Épée longue' });
+  const got = [];
+  for (const id of ids) got.push((await api.call('ref', 'GET', `/exercises/${id}`)).data.weapons);
+  assert.deepEqual(got, ['Épée longue', 'Arc, Épée longue', 'Épée longue, Épée et bouclier, Arc', 'Épée et bouclier']);
+  assert.deepEqual((await audit('arme', epee.id)).at(-1), { actor_id: 'ref', field: 'nom', before: 'Épée', after: 'Épée longue' });
+  assert.ok(fleau.id);
+});
+
+test('API maîtrises : niveau 3 requis, retrait journalisé', async () => {
+  const w = (await api.call('ref', 'GET', '/weapons')).data[0];
+  const set = tier => api.call('ref', 'PUT', `/users/leo/masteries/${w.id}`, { tier });
+  assert.match((await set(1)).data.error, /niveau 3/);
+  await api.call('ref', 'PUT', '/users/leo/level', { level: 3 });
+  assert.equal((await set(2)).status, 200);
+  assert.equal((await api.call('ref', 'PUT', '/users/leo/masteries/9999', { tier: 1 })).status, 400);
+  assert.equal((await api.call('ana', 'PUT', `/users/leo/masteries/${w.id}`, { tier: 3 })).status, 403);
+  assert.deepEqual((await api.call('leo', 'GET', '/profiles/leo')).data.masteries.map(m => m.tier), [2]);
+  await set(0);
+  assert.deepEqual((await api.call('leo', 'GET', '/profiles/leo')).data.masteries, []);
+  assert.deepEqual((await audit('profil', 'leo')).slice(-2).map(a => [a.before, a.after]), [['aucune', 'confirmé'], ['confirmé', 'aucune']]);
+});
+
+test('API séries et liste par période', async () => {
+  assert.equal((await api.call('ana', 'POST', '/series', {})).status, 403);
+  const body = { title: 'Mardi', start_time: '19:00', end_time: '21:00', from: '2099-06-01', to: '2099-06-30', weekday: 1 };
+  const { status, data } = await api.call('ref', 'POST', '/series', body);
+  assert.equal(status, 201);
+  assert.deepEqual(data.dates, seriesDates('2099-06-01', '2099-06-30', 1));
+  const listed = (await api.call('ana', 'GET', '/trainings?from=2099-06-01&to=2099-06-30')).data;
+  assert.deepEqual(listed.map(t => t.date), data.dates);
+  assert.equal(new Set(listed.map(t => t.series_id)).size, 1);
+  for (const t of listed) assert.equal((await audit('entraînement', t.id))[0].after, `Mardi · ${t.date} 19:00–21:00 (série)`);
+  assert.equal((await api.call('ref', 'POST', '/series', { ...body, to: '2099-06-01', weekday: 6 })).status, 400);   // aucune séance
+  assert.equal((await api.call('ana', 'GET', '/trainings?from=2099-06-01')).status, 400);
+});
+
+test('API inscriptions : ouvertes, passées, annulées', async () => {
+  const t = await training(parisDate(3));
+  const reg = going => api.call('ana', 'POST', `/trainings/${t.id}/registration`, { going });
+  assert.deepEqual((await reg(true)).data.registrants.map(r => r.id), ['ana']);
+  await reg(true);   // déjà inscrite : rien ne change
+  assert.deepEqual((await audit('entraînement', t.id)).filter(a => a.actor_id === 'ana').map(a => a.field), ['inscription']);
+  assert.equal((await reg(false)).data.registrants.length, 0);
+  assert.equal((await api.call('ana', 'GET', `/profiles/ana`)).data.trainings.length, 0);
+
+  const past = await training(parisDate(-1));
+  assert.match((await api.call('ana', 'POST', `/trainings/${past.id}/registration`, { going: true })).data.error, /passée/);
+  const { data: { token } } = await api.call('ref', 'POST', `/locks/training/${t.id}`);
+  await api.call('ref', 'PUT', `/trainings/${t.id}`, { ...t, cancelled: true, lock_token: token });
+  assert.match((await reg(true)).data.error, /annulée/);
+  assert.equal((await api.call('ana', 'POST', '/trainings/99999/registration', { going: true })).status, 400);
+});
+
+test('API images : formats, taille, relecture par morceaux', async () => {
+  const up = (as, bytes, type) => api.call(as, 'POST', '/images', undefined, { raw: bytes, headers: { 'content-type': type } });
+  assert.equal((await up(null, new Uint8Array([1]), 'image/png')).status, 401);
+  assert.equal((await up('ana', new Uint8Array([1]), 'image/svg+xml')).status, 415);   // SVG refusé (scripts)
+  assert.equal((await up('ana', new Uint8Array(0), 'image/png')).status, 413);
+  assert.equal((await up('ana', new Uint8Array(3_000_001), 'image/png')).status, 413);
+  const big = Uint8Array.from({ length: 200_000 }, (_, i) => i * 7 % 256);   // 3 morceaux
+  const { status, data: { id } } = await up('ana', big, 'image/webp');
+  assert.equal(status, 201);
+  const got = await api.call('leo', 'GET', `/images/${id}`);
+  assert.equal(got.headers.get('content-type'), 'image/webp');
+  assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(got.bytes, big);
+  assert.equal((await api.call('leo', 'GET', '/images/00000000-0000-0000-0000-000000000000')).status, 404);
+});
+
+test('API notifications : les siennes seulement, lues une par une ou toutes', async () => {
+  await api.db.prepare("DELETE FROM notifications").run();   // celles des tests précédents
+  for (const text of ['a', 'b', 'c']) await api.db.prepare('INSERT INTO notifications (user_id, text, link) VALUES (?, ?, ?)').bind('leo', text, 'x').run();
+  await api.db.prepare("INSERT INTO notifications (user_id, text, link) VALUES ('ana', 'pour ana', 'x')").run();
+  const mine = (await api.call('leo', 'GET', '/notifications')).data;
+  assert.deepEqual([mine.unread, mine.items.map(n => n.text)], [3, ['c', 'b', 'a']]);
+  const anaNote = (await api.call('ana', 'GET', '/notifications')).data.items[0].id;
+  assert.equal((await api.call('leo', 'POST', `/notifications/${anaNote}/read`)).data.unread, 3);   // celle d'un autre : sans effet
+  assert.equal((await api.call('ana', 'GET', '/notifications')).data.unread, 1);
+  assert.equal((await api.call('leo', 'POST', `/notifications/${mine.items[0].id}/read`)).data.unread, 2);
+  assert.equal((await api.call('leo', 'POST', '/notifications/read')).data.unread, 0);
+});
+
+test('API journal global : référents seulement, filtre par type, libellés', async () => {
+  assert.equal((await api.call('ana', 'GET', '/history')).status, 403);
+  const all = (await api.call('ref', 'GET', '/history')).data;
+  assert.ok(new Set(all.map(a => a.object_type)).size > 3);
+  const weapons = (await api.call('ref', 'GET', '/history?type=arme')).data;
+  assert.ok(weapons.length && weapons.every(a => a.object_type === 'arme'));
+  assert.ok(weapons.some(a => a.label === 'Épée longue'));
+  assert.ok((await api.call('ref', 'GET', '/history?type=profil')).data.some(a => a.label === 'leo' && a.actor === 'ref'));
+});

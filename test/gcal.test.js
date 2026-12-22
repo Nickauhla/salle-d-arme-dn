@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { googleToken, gcalEvent, gcalId, pushEvent } from '../src/gcal.js';
+import { googleToken, gcalEvent, gcalId, pushEvent, dropEvent, gcalReady } from '../src/gcal.js';
 
 const b64 = buf => Buffer.from(buf).toString('base64');
 
@@ -38,4 +38,21 @@ test('Google : contenu de l’évènement', () => {
   assert.equal(e.summary, 'ANNULÉ — Bouclier');
   assert.deepEqual(e.start, { dateTime: '2027-03-28T09:00:00', timeZone: 'Europe/Paris' });
   assert.equal(e.description, 'Mur\nNiveau 2 conseillé\nRéférents : à définir\nPréparation de Les Brumes\nFiche et inscription : https://s/#entrainement-7');
+});
+
+test('Google : suppression tolérante, erreurs remontées, configuration', async () => {
+  const { privateKey } = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign']);
+  const env = { GOOGLE_CALENDAR_ID: 'cal',
+    GOOGLE_SERVICE_ACCOUNT: JSON.stringify({ client_email: 'x', private_key: b64(await crypto.subtle.exportKey('pkcs8', privateKey)) }) };
+  let status;
+  globalThis.fetch = async url => url.includes('oauth2') ? Response.json({ access_token: 't', expires_in: 3600 })
+    : new Response(status === 204 ? null : 'x', { status });
+  for (status of [200, 204, 404, 410]) await dropEvent(env, 1);   // déjà absent : rien à faire
+  status = 500;
+  await assert.rejects(dropEvent(env, 1), /Google suppression 1 : 500/);
+  await assert.rejects(pushEvent(env, { id: 2, title: 'T', date: '2027-01-01', start_time: '10:00', end_time: '11:00' }, 'https://s'), /Google 2 : 500/);
+  assert.equal(gcalReady(env), true);
+  assert.equal(gcalReady({ GOOGLE_CALENDAR_ID: 'cal' }), false);
+  assert.equal(gcalReady({ GOOGLE_SERVICE_ACCOUNT: '{}' }), false);
 });
