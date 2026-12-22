@@ -3,9 +3,10 @@ main = "worker.js"
 compatibility_date = "2025-09-01"
 workers_dev = false   # pas d'adresse publique : le Worker ne fait que tourner sur son horaire
 
-# Tous les jours à 17 h UTC, soit 18 h à Paris en hiver et 19 h en été.
+# Tous les jours à 17 h UTC (18 h à Paris en hiver, 19 h en été), puis à 19 h et 20 h UTC pour les demandes
+# d'avis de 21 h à Paris (le site ignore le passage qui tombe avant 21 h).
 [triggers]
-crons = ["0 17 * * *"]
+crons = ["0 17 * * *", "0 19,20 * * *"]
 
 [vars]
 SITE_URL = "https://salle-d-arme-dn.pages.dev"

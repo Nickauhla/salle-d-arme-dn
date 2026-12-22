@@ -6,7 +6,8 @@
 // Google Agenda (facultatif) : GOOGLE_SERVICE_ACCOUNT, GOOGLE_CALENDAR_ID (voir src/gcal.js).
 import { Invalid, ROLES, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
   cleanExercise, cleanBlocks, blocksText, parisDate, frDate, verifyDiscord, discordMessage, sameString,
-  cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, cleanPlace, LARP_STATUS, GROUP_MODES, cleanGroup } from '../../src/lib.js';
+  cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, cleanPlace, LARP_STATUS, GROUP_MODES, cleanGroup,
+  FEEDBACK_DAYS, cleanFeedback, feedbackOpen, feedbackTime, feedbackRequest, feedbackModal } from '../../src/lib.js';
 import { gcalReady, pushEvent, dropEvent } from '../../src/gcal.js';
 
 const json = (data, status = 200, headers = {}) =>
@@ -34,6 +35,7 @@ export async function onRequest({ request, env, waitUntil }) {
     if (path === '/auth/dev') return await devLogin(url, env);
     if (path === '/discord/interactions' && method === 'POST') return await interaction(request, env, url.origin, bg);
     if (path === '/cron' && method === 'POST') return await cron(request, env, url.origin);
+    if (path === '/cron/feedback' && method === 'POST') return await cronFeedback(request, env, url.origin);
 
     // Les écritures exigent du JSON (ou une image brute) : un formulaire d'un autre site ne peut envoyer
     // ni l'un ni l'autre sans contrôle CORS.
@@ -247,7 +249,7 @@ async function listUsers({ env, me }) {
 // ---------- profils, niveaux, maîtrises ----------
 async function getProfile({ env, me, params: [id] }) {
   if (id !== me.id && !canEdit(me)) throw new Denied('Tu ne peux voir que ton propre profil.');
-  const u = await env.DB.prepare('SELECT id, name, avatar, role, level, created_at FROM users WHERE id = ?').bind(id).first();
+  const u = await env.DB.prepare('SELECT id, name, avatar, role, level, created_at, feedback_dm FROM users WHERE id = ?').bind(id).first();
   if (!u) return fail(404, 'Membre introuvable.');
   u.masteries = (await env.DB.prepare(
     'SELECT w.id AS weapon_id, w.name, m.tier FROM user_masteries m JOIN weapons w ON w.id = m.weapon_id WHERE m.user_id = ? ORDER BY w.position, w.name')
@@ -381,6 +383,8 @@ async function getTraining({ env, me, params: [id] }) {
   if (!t) return fail(404, 'Entraînement introuvable.');
   t.registered = t.registrants.some(r => r.id === me.id);
   t.open = isOpen(t);
+  t.feedback = await trainingFeedback(env, me, id);
+  t.feedback_open = t.registered && !t.cancelled && feedbackOpen(t.date);
   if (canEdit(me)) {
     const { results } = await env.DB.prepare(
       `SELECT a.at, a.field, a.before, a.after, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
@@ -503,7 +507,7 @@ async function deleteTraining({ env, me, params: [id], bg }) {
   if (!t.cancelled) throw new Invalid('Annule la séance avant de la supprimer.');
   await checkFree(env, me, 'training', id);
   await env.DB.batch([
-    ...['registrations', 'training_leads', 'program_items'].map(tb => env.DB.prepare(`DELETE FROM ${tb} WHERE training_id = ?`).bind(id)),
+    ...['registrations', 'training_leads', 'program_items', 'feedback'].map(tb => env.DB.prepare(`DELETE FROM ${tb} WHERE training_id = ?`).bind(id)),
     env.DB.prepare("DELETE FROM edit_locks WHERE object_type = 'training' AND object_id = ?").bind(Number(id)),
     env.DB.prepare('DELETE FROM trainings WHERE id = ?').bind(id),
     auditStmt(env, me.id, 'entraînement', id, 'suppression', `${t.title} · ${t.date} ${t.start_time}`, null),
@@ -688,8 +692,9 @@ async function sendReminders(env, origin) {
 }
 
 // Appelé chaque jour par le Worker planifié (dossier cron/).
+const cronAllowed = (request, env) => env.CRON_SECRET && sameString(request.headers.get('x-cron-secret') || '', env.CRON_SECRET);
 async function cron(request, env, origin) {
-  if (!env.CRON_SECRET || !sameString(request.headers.get('x-cron-secret') || '', env.CRON_SECRET)) return fail(403, 'Refusé.');
+  if (!cronAllowed(request, env)) return fail(403, 'Refusé.');
   return json({ published: await publishPending(env, origin), reminders: await sendReminders(env, origin), digests: await sendDigests(env, origin),
     calendar: await syncCalendar(env, origin).catch(e => (console.error('gcal', e), -1)) });
 }
@@ -702,6 +707,8 @@ async function interaction(request, env, origin, bg) {
   const i = JSON.parse(body);
   if (i.type === 1) return json({ type: 1 });   // PING de vérification
   const reply = content => json({ type: 4, data: { content, flags: 64 } });   // réponse visible du seul cliqueur
+  const fb = (i.type === 3 || i.type === 5) && String(i.data?.custom_id).match(/^fbm?:(\d+)$/);
+  if (fb) return await feedbackInteraction(env, i, Number(fb[1]), reply, origin, bg);
   const m = i.type === 3 && String(i.data?.custom_id).match(/^(join|leave):(\d+)$/);
   if (!m) return reply('Action inconnue.');
   if (i.guild_id !== env.DISCORD_GUILD_ID || !i.member?.user) return reply('Réservé aux membres du serveur de l’association.');
@@ -714,6 +721,124 @@ async function interaction(request, env, origin, bg) {
   bg(syncTraining(env, origin, id));
   const t = await env.DB.prepare('SELECT title, date FROM trainings WHERE id = ?').bind(id).first();
   return reply(going ? `C’est noté : tu es inscrit à **${t.title}** (${frDate(t.date)}).` : `C’est noté : tu n’es plus inscrit à **${t.title}**.`);
+}
+
+// ---------- avis sur un entraînement ----------
+// Un fil par (séance, membre) : le membre et les référents y écrivent ; seuls eux le voient.
+async function trainingFeedback(env, me, id) {
+  return (await env.DB.prepare(
+    `SELECT f.id, f.member_id, m.name AS member, f.author_id, a.name AS author, f.text, f.created_at, f.edited_at
+     FROM feedback f JOIN users m ON m.id = f.member_id JOIN users a ON a.id = f.author_id
+     WHERE f.training_id = ?1 AND (?2 OR f.member_id = ?3) ORDER BY m.name COLLATE NOCASE, f.member_id, f.id`)
+    .bind(Number(id), canEdit(me) ? 1 : 0, me.id).all()).results;
+}
+
+// Peut-on écrire dans le fil de memberId ? Renvoie la séance et l'état du fil, ou un message d'erreur.
+async function feedbackAccess(env, me, id, memberId) {
+  const t = await env.DB.prepare('SELECT id, title, date, cancelled FROM trainings WHERE id = ?').bind(id).first();
+  if (!t) return { error: 'Entraînement introuvable.' };
+  const own = memberId === me.id;
+  if (!own && !canEdit(me)) return { error: 'Ce fil ne te concerne pas.' };
+  const started = !!await env.DB.prepare('SELECT 1 FROM feedback WHERE training_id = ? AND member_id = ?').bind(id, memberId).first();
+  if (started) return { t, own, started };
+  if (!own) return { error: 'Ce membre n’a pas donné d’avis.' };
+  if (t.cancelled) return { error: 'Cette séance est annulée.' };
+  if (!await env.DB.prepare('SELECT 1 FROM registrations WHERE training_id = ? AND user_id = ?').bind(id, me.id).first())
+    return { error: 'Seuls les inscrits donnent leur avis sur une séance.' };
+  if (!feedbackOpen(t.date)) return { error: t.date > parisDate() ? 'La séance n’a pas encore eu lieu.' : `Les avis se donnent jusqu’à ${FEEDBACK_DAYS} jours après la séance.` };
+  return { t, own, started };
+}
+
+// Ajoute un message au fil. Le membre notifie les référents ; un référent notifie le membre et lui écrit en MP
+// (avec le bouton « Répondre ») : la notification est alors marquée comme déjà signalée, pas de doublon dans le récap.
+async function addFeedback(env, me, id, memberId, raw, origin, bg) {
+  const { t, own, started, error } = await feedbackAccess(env, me, id, memberId);
+  if (error) return error;
+  const text = cleanFeedback(raw);
+  const label = `« ${t.title} » (${frDate(t.date)})`, link = 'entrainement-' + id;
+  const dm = !own && !!env.DISCORD_BOT_TOKEN && discordIds([{ id: memberId }]).length > 0;
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO feedback (training_id, member_id, author_id, text) VALUES (?, ?, ?, ?)').bind(id, memberId, me.id, text),
+    auditStmt(env, me.id, 'avis', id, own ? (started ? 'avis complété' : 'avis') : 'réponse à un avis', null, text),
+    own ? env.DB.prepare(`INSERT INTO notifications (user_id, text, link) SELECT id, ?, ? FROM users WHERE role IN ('referent', 'admin') AND id <> ?`)
+        .bind(`${me.name} a ${started ? 'complété son' : 'donné son'} avis sur ${label}`, link, me.id)
+      : env.DB.prepare(`INSERT INTO notifications (user_id, text, link, sent_at) VALUES (?, ?, ?, ${dm ? "datetime('now')" : 'NULL'})`)
+        .bind(memberId, `${me.name} a répondu à ton avis sur ${label}`, link),
+  ]);
+  if (dm) bg(discordApi(env, '/users/@me/channels', 'POST', { recipient_id: memberId }).then(c => discordApi(env, `/channels/${c.id}/messages`, 'POST', {
+    content: `**${me.name}** a répondu à ton avis sur **${t.title}** (${frDate(t.date)}) :\n> ${(text.length > 1500 ? text.slice(0, 1500) + '…' : text).replace(/\n/g, '\n> ')}\n${origin}/#${link}`,
+    components: [{ type: 1, components: [{ type: 2, style: 1, label: 'Répondre', custom_id: `fb:${id}` }] }],
+    allowed_mentions: { parse: [] },
+  })));
+  return null;
+}
+
+async function postFeedback({ env, me, body, params: [id], url, bg }) {
+  const error = await addFeedback(env, me, Number(id), String(body?.member || me.id), body?.text, url.origin, bg);
+  if (error) throw new Invalid(error);
+  return json(await trainingFeedback(env, me, id));
+}
+
+// Chacun modifie ses propres messages, sur le site seulement.
+async function editFeedback({ env, me, body, params: [id] }) {
+  const f = await env.DB.prepare('SELECT training_id, author_id, text FROM feedback WHERE id = ?').bind(id).first();
+  if (!f || f.author_id !== me.id) throw new Denied('Tu ne peux modifier que tes propres messages.');
+  const text = cleanFeedback(body?.text);
+  if (text !== f.text) await env.DB.batch([
+    env.DB.prepare("UPDATE feedback SET text = ?, edited_at = datetime('now') WHERE id = ?").bind(text, id),
+    auditStmt(env, me.id, 'avis', f.training_id, 'message modifié', f.text, text),
+  ]);
+  return json(await trainingFeedback(env, me, f.training_id));
+}
+
+async function setFeedbackDm({ env, me, body, params: [id] }) {
+  if (id !== me.id) throw new Denied('Ce réglage est personnel.');
+  const on = body?.on ? 1 : 0;
+  const { feedback_dm } = await env.DB.prepare('SELECT feedback_dm FROM users WHERE id = ?').bind(id).first();
+  if (feedback_dm !== on) await env.DB.batch([
+    env.DB.prepare('UPDATE users SET feedback_dm = ? WHERE id = ?').bind(on, id),
+    auditStmt(env, me.id, 'profil', id, 'demandes d’avis par Discord', feedback_dm ? 'oui' : 'non', on ? 'oui' : 'non'),
+  ]);
+  return json({ ok: true });
+}
+
+// Bouton « Donner mon avis » / « Répondre » (MP du bot) : ouvre le formulaire ; envoi du formulaire : message ajouté au fil.
+async function feedbackInteraction(env, i, id, reply, origin, bg) {
+  const uid = (i.member?.user || i.user)?.id;
+  const me = uid && await env.DB.prepare('SELECT id, name, role FROM users WHERE id = ?').bind(uid).first();
+  if (!me) return reply('Connecte-toi d’abord une fois au site de l’association.');
+  if (i.type === 3) {
+    const { t, started, error } = await feedbackAccess(env, me, id, me.id);
+    return error ? reply(error) : json(feedbackModal(t, started));
+  }
+  const text = i.data.components?.[0]?.components?.[0]?.value;
+  let error;
+  try { error = await addFeedback(env, me, id, me.id, text, origin, bg); }
+  catch (e) { if (!(e instanceof Invalid)) throw e; error = e.message; }
+  return reply(error || 'Merci, c’est transmis aux référents. Leur réponse arrivera ici et sur la fiche de l’entraînement.');
+}
+
+// Demandes d'avis du soir, en MP, aux inscrits de la séance du jour (sauf ses référents et ceux qui les refusent).
+async function cronFeedback(request, env, origin) {
+  if (!cronAllowed(request, env)) return fail(403, 'Refusé.');
+  if (!env.DISCORD_BOT_TOKEN || !feedbackTime()) return json({ feedback: 0 });
+  const { results } = await env.DB.prepare(
+    'SELECT id, title, date FROM trainings WHERE date = ? AND cancelled = 0 AND feedback_asked_at IS NULL').bind(parisDate()).all();
+  let sent = 0;
+  for (const t of results) {
+    const { results: users } = await env.DB.prepare(
+      `SELECT u.id FROM registrations r JOIN users u ON u.id = r.user_id
+       WHERE r.training_id = ?1 AND u.feedback_dm = 1 AND u.id NOT IN (SELECT user_id FROM training_leads WHERE training_id = ?1)`).bind(t.id).all();
+    for (const uid of discordIds(users)) {
+      try {
+        const dm = await discordApi(env, '/users/@me/channels', 'POST', { recipient_id: uid });
+        await discordApi(env, `/channels/${dm.id}/messages`, 'POST', feedbackRequest(t, origin));
+        sent++;
+      } catch (e) { console.error('avis', uid, e.message); }
+    }
+    await env.DB.prepare("UPDATE trainings SET feedback_asked_at = datetime('now') WHERE id = ?").bind(t.id).run();
+  }
+  return json({ feedback: sent });
 }
 
 // ---------- images (stockées dans D1, par morceaux) ----------
@@ -1237,6 +1362,7 @@ async function history({ env, me, url }) {
             WHEN a.object_type = 'exercice' THEN (SELECT title FROM exercises WHERE id = a.object_id)
             WHEN a.object_type = 'arme' THEN (SELECT name FROM weapons WHERE id = a.object_id)
             WHEN a.object_type = 'gn' THEN (SELECT name FROM larps WHERE id = a.object_id)
+            WHEN a.object_type = 'avis' THEN (SELECT title || ' · ' || date FROM trainings WHERE id = a.object_id)
             WHEN a.object_type = 'réglage' THEN 'Bot Discord' END AS label, a.comment
      FROM audit_log a JOIN users u ON u.id = a.actor_id
      WHERE (?1 IS NULL OR a.object_type = ?1) AND date(a.at, ?2) = ?3 ORDER BY a.id DESC`).bind(type, tz, day).all();
@@ -1288,6 +1414,9 @@ const ROUTES = [
   ['PUT', /^\/trainings\/(\d+)$/, updateTraining],
   ['DELETE', /^\/trainings\/(\d+)$/, deleteTraining],
   ['POST', /^\/trainings\/(\d+)\/registration$/, register],
+  ['POST', /^\/trainings\/(\d+)\/feedback$/, postFeedback],
+  ['PUT', /^\/feedback\/(\d+)$/, editFeedback],
+  ['PUT', /^\/users\/([\w-]+)\/feedback-dm$/, setFeedbackDm],
   ['POST', /^\/series$/, createSeries],
   ['GET', /^\/history$/, history],
   ['GET', /^\/images\/([0-9a-f-]{36})$/, getImage],

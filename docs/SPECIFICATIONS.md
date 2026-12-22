@@ -23,6 +23,8 @@ Les rôles sont gérés sur le site, indépendamment des rôles Discord. Le prem
 | Créer et modifier les exercices | Non | Oui | Oui |
 | Attribuer niveaux et maîtrises | Non | Oui | Oui |
 | Consulter les historiques | Non | Oui | Oui |
+| Donner son avis sur une séance suivie, lire son propre fil | Oui | Oui | Oui |
+| Lire tous les avis et y répondre | Non | Oui | Oui |
 | Nommer ou retirer des référents | Non | Non | Oui |
 
 Plusieurs entraînements peuvent avoir lieu en parallèle (même créneau, lieux ou groupes différents). Chaque entraînement a un ou plusieurs référents responsables.
@@ -45,6 +47,16 @@ Un clic sur un entraînement ouvre sa fiche :
 2. Programme : liste ordonnée de blocs (échauffement, exercice, combat libre, débrief), chacun avec une durée et une note du référent. Un bloc peut pointer vers un exercice de la base.
 3. Inscrits : liste avec avatar Discord et niveau, bouton « Je viens » / « Je ne viens plus ».
 4. Matériel à prévoir (texte libre).
+5. Avis : un fil par participant ayant donné son avis (voir Avis sur les entraînements).
+
+### Avis sur les entraînements
+
+- Le soir de la séance, à 21 h (heure de Paris), le bot envoie un message privé à chaque inscrit, sauf les référents de la séance et ceux qui ont décoché « Me demander mon avis » sur leur profil. Pas d’envoi pour une séance annulée.
+- Message : « Merci de ta présence à l’entraînement d’aujourd’hui ! », le titre et la date, une invitation à dire ce qui a plu ou manqué, et un bouton « Donner mon avis » qui ouvre un formulaire Discord (2 000 caractères au plus).
+- Un avis se donne du jour de la séance jusqu’à 7 jours après, depuis Discord ou la fiche, par un inscrit seulement. Il ouvre un fil propre au membre sur la fiche ; un fil ouvert reste ouvert ensuite.
+- Visibilité : le fil n’est lu que par son auteur et les référents (et admins).
+- Échanges : les référents répondent sur la fiche ; le membre reçoit la réponse en message privé avec un bouton « Répondre » et peut compléter depuis Discord ou la fiche. Chacun modifie ses propres messages, sur le site.
+- Notifications : un avis ou un complément notifie tous les référents ; une réponse notifie le membre (déjà signalée par le message privé, elle ne repart pas dans le récapitulatif). Tout message et toute modification sont journalisés (type « avis »).
 
 ### Inscriptions
 
@@ -95,7 +107,7 @@ Les lieux enregistrés (nom, adresse, infos pratiques) se gèrent sur la page Me
 
 ### Notifications
 
-Une cloche dans la barre de menu affiche les 30 dernières notifications et un compteur, rechargé toutes les 60 s. Déclencheurs : nouveau GN (tous les membres), participation à un GN (son créateur), mouvements dans un groupe (son chef et la personne concernée), proposition de fiche à valider (référents et admins), refus d’une proposition (son auteur). Personne n’est notifié de sa propre action. Les notifications non lues partent une fois en message privé Discord, dans le récapitulatif quotidien.
+Une cloche dans la barre de menu affiche les 30 dernières notifications et un compteur, rechargé toutes les 60 s. Déclencheurs : nouveau GN (tous les membres), participation à un GN (son créateur), mouvements dans un groupe (son chef et la personne concernée), proposition de fiche à valider (référents et admins), refus d’une proposition (son auteur), avis donné ou complété (référents et admins), réponse à un avis (son auteur). Personne n’est notifié de sa propre action. Les notifications non lues partent une fois en message privé Discord, dans le récapitulatif quotidien.
 
 ### Verrou d’édition
 
@@ -119,7 +131,7 @@ Discord sert à deux choses : l’identité des membres et l’inscription depui
 - Publication : à la création d’un entraînement ou d’un GN, le bot poste un message dans le salon des annonces, choisi par un admin sur la page Membres (titre, date, lieu, référents, lien vers la fiche) avec les boutons « Je viens » et « Je ne viens plus ».
 - Synchronisation : un clic sur un bouton inscrit le membre sur le site ; le message est mis à jour avec le nombre d’inscrits. Une inscription faite sur le site met aussi le message à jour.
 - Modification ou annulation : le message est édité ; une annulation envoie une mention aux inscrits dans le salon.
-- Rappel : la veille de chaque entraînement, le bot envoie un message privé à chaque inscrit (tâche planifiée Cloudflare). Récapitulatif : avec la même tâche, chaque membre reçoit en message privé ses notifications non lues du jour. Suppression : supprimer une séance annulée supprime aussi son annonce. Le bot a un avatar et une bannière aux couleurs du site. Le bot fonctionne sans serveur permanent : Discord appelle le site à chaque clic (« interactions » HTTP).
+- Rappel : la veille de chaque entraînement, le bot envoie un message privé à chaque inscrit (tâche planifiée Cloudflare). Récapitulatif : avec la même tâche, chaque membre reçoit en message privé ses notifications non lues du jour. Suppression : supprimer une séance annulée supprime aussi son annonce. Le bot a un avatar et une bannière aux couleurs du site. Demande d’avis : le soir de chaque séance (voir Avis sur les entraînements). Le bot fonctionne sans serveur permanent : Discord appelle le site à chaque clic ou envoi de formulaire (« interactions » HTTP) ; il ne lit donc pas les messages tapés en privé, d’où le bouton et le formulaire pour les avis.
 
 ## Google Agenda
 
@@ -162,13 +174,14 @@ Tout est hébergé chez Cloudflare, dans l’offre gratuite à l’échelle d’
 
 | Table | Champs principaux |
 | --- | --- |
-| users | id Discord, pseudo, avatar, rôle (membre, référent, admin), niveau global (1 à 5), date de création |
+| users | id Discord, pseudo, avatar, rôle (membre, référent, admin), niveau global (1 à 5), demandes d’avis acceptées, date de création |
 | weapons | id, nom, ordre d’affichage |
 | user\_masteries | user, weapon, palier (initié, confirmé, maître) |
-| trainings | id (jamais réutilisé), titre, thématique, début, fin, lieu et coordonnées, niveau visé, série, GN lié, matériel, annulé, salon et id du message Discord, rappel envoyé, à pousser vers Google Agenda |
+| trainings | id (jamais réutilisé), titre, thématique, début, fin, lieu et coordonnées, niveau visé, série, GN lié, matériel, annulé, salon et id du message Discord, rappel envoyé, demandes d’avis envoyées, à pousser vers Google Agenda |
 | training\_leads | training, user (référents de l’entraînement) |
 | program\_items | training, ordre, type de bloc, exercice (facultatif), durée, note |
 | registrations | training, user, date |
+| feedback | training, membre du fil, auteur du message, texte, date, modifié le |
 | exercises | id, type (exercice, jeu, référence), titre, catégories, niveau recommandé, durée, participants, mots-clés, auteur, statut (proposé, validé), motif du dernier refus |
 | exercise\_blocks | exercise, ordre, type (texte, image, vidéo), contenu ou URL |
 | larps | id, nom, dates, lieu et coordonnées, lien de l’orga, description, mots-clés, mode des groupes, id du message Discord |
@@ -230,6 +243,7 @@ Les six lots sont en ligne sur [salle-d-arme-dn.pages.dev](https://salle-d-arme-
 
 | Commit | Évolution |
 | --- | --- |
+| à venir | Avis sur les entraînements : demande en MP le soir, fil privé membre / référents sur la fiche |
 | 537ba0d | Journal global : une page par jour |
 | cadb235 | Bibliothèque (exercice, jeu, référence), refus commentés, groupes réservés aux confirmés, page Niveaux, Google Agenda |
 | f6aaff6 | Avatar et bannière du bot Discord |

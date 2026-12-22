@@ -161,6 +161,18 @@ body.open{overflow:hidden}
 .hist b{color:var(--ink);font-weight:500}
 .hist q{color:var(--ink);quotes:"« " " »"}
 .pre{white-space:pre-wrap}
+/* avis : un fil par membre, réponses des référents en retrait */
+.fbnote{margin:-4px 0 12px;font-size:15px}
+.fbt{background:var(--paper);border-radius:16px;box-shadow:0 0 0 1px var(--line);padding:14px 16px;margin-bottom:12px;display:grid;gap:10px}
+.fbt h4{margin:0;font:600 20px var(--title)}
+.fbm{border-left:3px solid var(--gold);padding-left:12px}
+.fbm.ref{border-color:var(--lap);margin-left:18px}
+.fbh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;font-size:14px;color:var(--mute)}
+.fbh b{color:var(--ink);font-weight:700}
+.fbh .linkbtn{border:0;background:none;padding:0;color:var(--lap);font-size:14px;cursor:pointer;text-decoration:underline;margin-left:auto}
+.fbm p{margin:2px 0 0}
+.fbf,.fbe{gap:8px}
+.fbe .acts{margin-top:0}
 form{display:grid;gap:14px}
 .pitem{display:grid;grid-template-columns:80px minmax(0,1fr) auto;gap:8px;align-items:start;padding:8px 0;border-bottom:1px dotted var(--line)}
 .pitem .f{display:grid;gap:6px}
@@ -216,10 +228,9 @@ figure img{display:block;max-width:100%;height:auto;border-radius:14px;backgroun
 .masteries{display:grid;gap:0}
 .ms{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
 .ms select{width:180px}
-.pips{display:flex;gap:5px;align-items:center}
-.pips i{width:12px;height:12px;transform:rotate(45deg);border:1.5px solid var(--orange-d)}
-.pips i.f{background:var(--orange)}
-.pips small{margin-left:8px;color:var(--mute);font-size:14px;min-width:70px}
+.tier{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--navy);color:var(--orange);font-size:17px;line-height:1;box-shadow:inset 0 0 0 2px #ff6a1f88;cursor:help;flex:none}
+.tier.t0{background:none;color:var(--mute);box-shadow:inset 0 0 0 1.5px var(--line)}
+.tier.t3{font-size:20px}
 .lvl{font-size:12px;font-weight:700;color:var(--red);margin-left:4px}
 a.people{text-decoration:none;color:inherit}
 .weapons{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px;margin-bottom:10px}

@@ -280,6 +280,39 @@ export function discordMessage(t, registrants, origin) {
   };
 }
 
+// ---------- avis sur un entraînement ----------
+export const FEEDBACK_DAYS = 7, FEEDBACK_MAX = 2000, FEEDBACK_HOUR = 21;
+
+export function cleanFeedback(v) {
+  const s = str(v, FEEDBACK_MAX);
+  if (!s) throw new Invalid('Ton message est vide.');
+  return s;
+}
+// Un nouvel avis se donne du jour de la séance jusqu'à 7 jours après ; un fil ouvert reste ouvert ensuite.
+export const feedbackOpen = (date, now = new Date()) => date <= parisDate(0, now) && date >= parisDate(-FEEDBACK_DAYS, now);
+// Le cron passe à 19 h et 20 h UTC : seul le passage d'après 21 h à Paris envoie (heure d'été comme d'hiver).
+export const feedbackTime = (now = new Date()) =>
+  Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', hourCycle: 'h23' }).format(now)) >= FEEDBACK_HOUR;
+
+// MP du soir : demande d'avis avec le bouton qui ouvre le formulaire Discord.
+export const feedbackRequest = (t, origin) => ({
+  content: `🗡️ **Merci de ta présence à l’entraînement d’aujourd’hui !**\n*${t.title} — ${frDate(t.date)}*\n\n`
+    + 'Comment ça s’est passé pour toi ? Ce qui t’a plu, ce qui t’a manqué, un exercice trop dur ou trop facile, une idée pour la prochaine fois…\n'
+    + `Ton retour n’est lu que par les référents. Tu as ${FEEDBACK_DAYS} jours pour le donner, ici ou sur la fiche : ${origin}/#entrainement-${t.id}`,
+  components: [{ type: 1, components: [{ type: 2, style: 1, label: 'Donner mon avis', custom_id: `fb:${t.id}` }] }],
+  allowed_mentions: { parse: [] },
+});
+
+// Formulaire Discord (modal) de saisie d'un message du fil.
+export const feedbackModal = (t, reply = false) => ({
+  type: 9,
+  data: {
+    custom_id: `fbm:${t.id}`, title: ((reply ? 'Répondre' : 'Ton avis') + ' — ' + t.title).slice(0, 45),
+    components: [{ type: 1, components: [{ type: 4, custom_id: 'text', style: 2, label: reply ? 'Ta réponse' : 'Ton retour sur l’entraînement',
+      min_length: 1, max_length: FEEDBACK_MAX, required: true }] }],
+  },
+});
+
 // ---------- séries ----------
 export const MAX_SERIES = 60;
 

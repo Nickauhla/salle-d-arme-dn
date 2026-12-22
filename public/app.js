@@ -338,9 +338,34 @@ async function showTraining(id) {
     ${t.program.length ? `<ol class="prog">${t.program.map(p => `<li><span class="d">${p.minutes ? `${p.minutes}′` : '•'}</span>
       <div>${p.exercise_id ? `<a href="#exercice-${p.exercise_id}">${esc(p.label)}</a>` : esc(p.label)}${p.note ? `<small>${esc(p.note)}</small>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">Programme pas encore défini.</p>'}
     ${t.gear ? `<h3>Matériel à prévoir</h3><p class="pre">${esc(t.gear)}</p>` : ''}
+    ${feedbackSection(t)}
     ${t.history ? `<h3>Historique</h3><div class="hist">${t.history.map(h =>
       `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}</div>`).join('') || 'Aucune modification.'}</div>` : ''}`);
 }
+
+// ---------- avis ----------
+// Un fil par membre. Le serveur ne renvoie que les fils visibles : le sien pour un membre, tous pour un référent.
+function feedbackSection(t) {
+  const threads = new Map();
+  for (const f of t.feedback) threads.set(f.member_id, [...threads.get(f.member_id) || [], f]);
+  const start = t.feedback_open && !threads.has(me.id);
+  if (!threads.size && !start) return '';
+  const form = (member, label, ph) => `<form class="fbf" data-member="${esc(member)}">
+    <textarea name="text" maxlength="2000" required placeholder="${esc(ph)}" aria-label="${esc(label)}"></textarea>
+    <div><button class="btn small">${label}</button></div></form>`;
+  const msg = f => `<div class="fbm${f.author_id === f.member_id ? '' : ' ref'}">
+    <div class="fbh"><b>${esc(f.author)}</b><span>${when(f.created_at)}${f.edited_at ? ' · modifié' : ''}</span>
+      ${f.author_id === me.id ? `<button class="linkbtn" data-fbedit="${f.id}">Modifier</button>` : ''}</div>
+    <p class="pre" data-fbtext="${f.id}">${esc(f.text)}</p></div>`;
+  const thread = ([member, list]) => `<div class="fbt">${canEdit() ? `<h4>${esc(list[0].member)}</h4>` : ''}${list.map(msg).join('')}
+    ${member === me.id ? form(member, 'Compléter', 'Ajouter quelque chose…') : form(member, 'Répondre', `Ta réponse à ${list[0].member}…`)}</div>`;
+  return `<h3>${canEdit() ? `Avis des participants · ${threads.size}` : 'Ton avis'}</h3>
+    <p class="muted fbnote">${canEdit() ? 'Chaque fil n’est visible que par son auteur et les référents.' : 'Lu seulement par les référents.'}</p>
+    ${start ? `<div class="fbt">${form(me.id, 'Envoyer mon avis', 'Ce qui t’a plu, ce qui t’a manqué, un exercice trop dur ou trop facile, une idée pour la prochaine fois…')}</div>` : ''}
+    ${[...threads].map(thread).join('')}`;
+}
+// Recharge la fiche sans perdre la position dans le panneau.
+async function refreshTraining() { const y = sheet.scrollTop; await showTraining(cur.id); sheet.scrollTop = y; }
 
 const payload = (t, extra = {}) => ({ ...t, leads: t.leads.map(l => l.id), ...extra });
 
@@ -853,12 +878,12 @@ async function renderHistory() {
         <button class="rnd" data-hday="${esc(days[i + 1] || '')}" ${days[i + 1] ? '' : 'disabled'} aria-label="Jour précédent">‹</button>
         <button class="rnd" data-hday="${esc(days[i - 1] || '')}" ${i > 0 ? '' : 'disabled'} aria-label="Jour suivant">›</button>
       </div>` : ''}</div>
-    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['gn', 'GN'], ['arme', 'Armes'], ['lieu', 'Lieux']]
+    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['gn', 'GN'], ['avis', 'Avis'], ['arme', 'Armes'], ['lieu', 'Lieux']]
       .map(([v, l]) => `<option value="${v}" ${v === histType ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       ${days.length ? `<label>Jour<select id="hday">${days.map(d => `<option value="${d}" ${d === day ? 'selected' : ''}>${new Date(d + 'T12:00').toLocaleDateString('fr-FR')}</option>`).join('')}</select></label>` : ''}</div>
     ${rows.length ? `<div class="scroll"><table><thead><tr><th>Date</th><th>Auteur</th><th>Objet</th><th>Champ</th><th>Changement</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${when(r.at)}</td><td>${esc(r.actor)}</td>
-        <td>${r.object_type === 'entraînement' ? `<a href="#entrainement-${esc(r.object_id)}">${esc(r.label || 'Entraînement ' + r.object_id)}</a>`
+        <td>${r.object_type === 'entraînement' || r.object_type === 'avis' ? `<a href="#entrainement-${esc(r.object_id)}">${esc(r.label || 'Entraînement ' + r.object_id)}</a>`
           : r.object_type === 'exercice' ? `<a href="#exercice-${esc(r.object_id)}">${esc(r.label || 'Exercice ' + r.object_id)}</a>`
           : r.object_type === 'gn' ? `<a href="#gn-${esc(r.object_id)}">${esc(r.label || 'GN ' + r.object_id)}</a>` : esc(r.label || r.object_id)}</td>
         <td>${esc(r.field)}</td><td class="chg">${change(r.before, r.after)}${r.comment ? `<br><i>${esc(r.comment)}</i>` : ''}</td></tr>`).join('')}
@@ -875,6 +900,8 @@ const LEVEL = [
   'Expert : peut encadrer un atelier.',
 ];
 const TIER = ['Aucune', 'Initié', 'Confirmé', 'Maître'];
+// Glyphes texte (pas d'emoji) : seuls affichables dans un <option>.
+const TIER_ICON = ['–', '◆', '✦', '♛'];
 const lvl = n => n ? `<span class="lvl" title="${esc(LEVEL[n - 1])}">N${n}</span>` : '';
 
 async function renderMembers(editPlace = null) {
@@ -991,13 +1018,15 @@ async function renderProfile(id) {
     ${unlocked ? `<div class="masteries" data-uid="${esc(u.id)}">${weapons.map(w => {
         const t = tierOf(w.id);
         return `<div class="ms"><span>${esc(w.name)}</span>${edit
-          ? `<select data-mastery="${w.id}" aria-label="Maîtrise ${esc(w.name)}">${TIER.map((l, i) => `<option value="${i}" ${t === i ? 'selected' : ''}>${l}</option>`).join('')}</select>`
-          : `<span class="pips" title="${TIER[t]}">${[1, 2, 3].map(i => `<i class="${i <= t ? 'f' : ''}"></i>`).join('')}<small>${TIER[t]}</small></span>`}</div>`;
+          ? `<select data-mastery="${w.id}" aria-label="Maîtrise ${esc(w.name)}">${TIER.map((l, i) => `<option value="${i}" ${t === i ? 'selected' : ''}>${TIER_ICON[i]}  ${l}</option>`).join('')}</select>`
+          : `<span class="tier t${t}" title="${TIER[t]}" role="img" aria-label="${TIER[t]}">${TIER_ICON[t]}</span>`}</div>`;
       }).join('')}</div>${edit ? '<p class="muted">Un commentaire saisi ci-dessus accompagne aussi le prochain changement de maîtrise.</p>' : ''}`
       : '<p class="muted">Les maîtrises d’arme se débloquent au niveau 3.</p>'}
     <h3>Entraînements suivis</h3>
     ${u.trainings.length ? `<ul class="used">${u.trainings.map(t => `<li><a href="#entrainement-${t.id}">${esc(t.title)}</a> — ${longDate(t.date)}</li>`).join('')}</ul>`
       : '<p class="muted">Aucune inscription pour l’instant.</p>'}
+    ${own ? `<h3>Discord</h3><div class="checks"><label><input type="checkbox" id="fbdm" ${u.feedback_dm ? 'checked' : ''}>
+      Me demander mon avis le soir des entraînements où je suis inscrit</label></div>` : ''}
     <h3>Historique du profil</h3>
     <div class="hist">${u.history.map(h => `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}${h.comment ? ` — <i>${esc(h.comment)}</i>` : ''}</div>`).join('')
       || 'Aucun changement pour l’instant.'}</div>
@@ -1020,9 +1049,17 @@ document.addEventListener('click', async e => {
     if (el.id === 'veil' || el.hasAttribute('data-close')) return closeSheet();
     if (el.dataset.open) return void (location.hash = 'entrainement-' + el.dataset.open);
     if (el.dataset.back) return await showTraining(el.dataset.back);
+    if (el.dataset.hday) { histDay = el.dataset.hday; return await renderHistory(); }
+    if (el.dataset.fbedit) {
+      const p = sheet.querySelector(`[data-fbtext="${el.dataset.fbedit}"]`);
+      p.outerHTML = `<form class="fbe" data-id="${el.dataset.fbedit}"><textarea name="text" maxlength="2000" required aria-label="Modifier le message">${esc(p.textContent)}</textarea>
+        <div class="acts"><button class="btn small">Enregistrer</button><button type="button" class="btn small alt" data-fbcancel>Annuler</button></div></form>`;
+      el.remove();
+      return sheet.querySelector(`.fbe[data-id="${el.dataset.fbedit}"] textarea`).focus();
+    }
+    if (el.hasAttribute('data-fbcancel')) return await refreshTraining();
     if (el.dataset.mo) {
       monthStart = el.dataset.mo === '0' ? firstOfMonth(new Date()) : new Date(monthStart.getFullYear(), monthStart.getMonth() + Number(el.dataset.mo), 1);
-    if (el.dataset.hday) { histDay = el.dataset.hday; return await renderHistory(); }
       return await renderPlanning();
     }
     if (el.id === 'new-t') return await editForm(null);
@@ -1146,6 +1183,20 @@ document.addEventListener('click', async e => {
 });
 
 document.addEventListener('submit', async e => {
+  const f = e.target.closest('.fbf, .fbe');
+  if (!f) return;
+  e.preventDefault();
+  const b = f.querySelector('button');
+  b.disabled = true;
+  try {
+    if (f.dataset.id) await api('/feedback/' + f.dataset.id, { method: 'PUT', body: { text: f.text.value } });
+    else await api(`/trainings/${cur.id}/feedback`, { method: 'POST', body: { member: f.dataset.member, text: f.text.value } });
+    toast(f.dataset.id ? 'Message modifié' : f.dataset.member === me.id ? 'Merci, c’est transmis aux référents' : 'Réponse envoyée');
+    await refreshTraining();
+  } catch (err) { toast(err.message); b.disabled = false; }
+});
+
+document.addEventListener('submit', async e => {
   const f = e.target.closest('.placef');
   if (!f) return;
   e.preventDefault();
@@ -1196,6 +1247,11 @@ document.addEventListener('input', e => {
 });
 
 document.addEventListener('change', async e => {
+  if (e.target.id === 'fbdm') {
+    try { await api(`/users/${encodeURIComponent(me.id)}/feedback-dm`, { method: 'PUT', body: { on: e.target.checked } }); toast('Réglage enregistré'); }
+    catch (err) { toast(err.message); e.target.checked = !e.target.checked; }
+    return;
+  }
   if (e.target.id === 'imgfile' && e.target.files[0]) { await uploadImage(e.target.files[0]); e.target.value = ''; return; }
   if (e.target.dataset.mastery) {
     const id = e.target.closest('[data-uid]').dataset.uid;
