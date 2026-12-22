@@ -142,9 +142,14 @@ test('API notifications : les siennes seulement, lues une par une ou toutes', as
 test('API journal global : référents seulement, filtre par type, libellés', async () => {
   assert.equal((await api.call('ana', 'GET', '/history')).status, 403);
   const all = (await api.call('ref', 'GET', '/history')).data;
-  assert.ok(new Set(all.map(a => a.object_type)).size > 3);
-  const weapons = (await api.call('ref', 'GET', '/history?type=arme')).data;
+  assert.equal(all.day, all.days[0]);
+  assert.ok(new Set(all.rows.map(a => a.object_type)).size > 3);
+  const weapons = (await api.call('ref', 'GET', '/history?type=arme')).data.rows;
   assert.ok(weapons.length && weapons.every(a => a.object_type === 'arme'));
   assert.ok(weapons.some(a => a.label === 'Épée longue'));
-  assert.ok((await api.call('ref', 'GET', '/history?type=profil')).data.some(a => a.label === 'leo' && a.actor === 'ref'));
+  assert.ok((await api.call('ref', 'GET', '/history?type=profil')).data.rows.some(a => a.label === 'leo' && a.actor === 'ref'));
+  // Une page par jour : un jour inconnu retombe sur le plus récent, le décalage horaire déplace la limite du jour.
+  assert.equal((await api.call('ref', 'GET', '/history?day=1999-01-01')).data.day, all.day);
+  const shifted = (await api.call('ref', 'GET', '/history?tz=-840')).data;
+  assert.ok(shifted.rows.every(a => new Date(Date.parse(a.at.replace(' ', 'T') + 'Z') - 840 * 60000).toISOString().slice(0, 10) === shifted.day));
 });

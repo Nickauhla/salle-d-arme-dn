@@ -1222,7 +1222,14 @@ async function deletePlace({ env, me, params: [id] }) {
 // ---------- journal global ----------
 async function history({ env, me, url }) {
   requireEdit(me);
-  const type = url.searchParams.get('type');
+  const type = url.searchParams.get('type') || null;
+  // Jours en heure locale du navigateur (décalage en minutes).
+  // ponytail: décalage du jour consulté appliqué à toutes les dates, ±1 h sur les jours de l'autre saison (heure d'été/hiver) près de minuit.
+  const tz = Math.max(-840, Math.min(840, Number(url.searchParams.get('tz')) || 0)) + ' minutes';
+  const days = (await env.DB.prepare(
+    `SELECT DISTINCT date(at, ?2) AS d FROM audit_log WHERE ?1 IS NULL OR object_type = ?1 ORDER BY d DESC`)
+    .bind(type, tz).all()).results.map(r => r.d);
+  const day = days.includes(url.searchParams.get('day')) ? url.searchParams.get('day') : days[0] ?? null;
   const { results } = await env.DB.prepare(
     `SELECT a.at, a.object_type, a.object_id, a.field, a.before, a.after, u.name AS actor,
        CASE WHEN a.object_type = 'entraînement' THEN (SELECT title || ' · ' || date FROM trainings WHERE id = a.object_id)
@@ -1232,8 +1239,8 @@ async function history({ env, me, url }) {
             WHEN a.object_type = 'gn' THEN (SELECT name FROM larps WHERE id = a.object_id)
             WHEN a.object_type = 'réglage' THEN 'Bot Discord' END AS label, a.comment
      FROM audit_log a JOIN users u ON u.id = a.actor_id
-     WHERE ?1 IS NULL OR a.object_type = ?1 ORDER BY a.id DESC LIMIT 300`).bind(type || null).all();
-  return json(results);
+     WHERE (?1 IS NULL OR a.object_type = ?1) AND date(a.at, ?2) = ?3 ORDER BY a.id DESC`).bind(type, tz, day).all();
+  return json({ days, day, rows: results });
 }
 
 const ROUTES = [

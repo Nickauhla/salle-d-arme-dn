@@ -4,7 +4,7 @@ import { md, esc } from './md.js';
 const $ = s => document.querySelector(s);
 const main = $('#main'), sheet = $('#sheet');
 
-let me = null, users = null, cur = null, prog = [], histType = '';
+let me = null, users = null, cur = null, prog = [], histType = '', histDay = '';
 let exercises = null, exFilter = { q: '', w: '', l: '', k: 'exercise' }, curEx = null, blocks = [], exCats = [];
 let larps = [], curLarp = null, places = null;
 
@@ -834,11 +834,22 @@ async function larpForm(l) {
 
 // ---------- historique ----------
 async function renderHistory() {
-  const rows = await api('/history' + (histType ? '?type=' + encodeURIComponent(histType) : ''));
+  const q = new URLSearchParams({ tz: -new Date().getTimezoneOffset() });
+  if (histType) q.set('type', histType);
+  if (histDay) q.set('day', histDay);
+  const { days, day, rows } = await api('/history?' + q);
+  histDay = day;
+  const i = days.indexOf(day);
+  const dayName = d => new Date(d + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   main.dataset.view = 'historique';
-  main.innerHTML = `<div class="wrap"><div class="wk"><h2>Historique des modifications</h2></div>
+  main.innerHTML = `<div class="wrap"><div class="wk"><h2 style="text-transform:none"><small>Historique des modifications</small>${day ? dayName(day).replace(/^./, c => c.toUpperCase()) : 'Historique'}</h2>
+      ${days.length ? `<div class="row">
+        <button class="rnd" data-hday="${esc(days[i + 1] || '')}" ${days[i + 1] ? '' : 'disabled'} aria-label="Jour précédent">‹</button>
+        <button class="rnd" data-hday="${esc(days[i - 1] || '')}" ${i > 0 ? '' : 'disabled'} aria-label="Jour suivant">›</button>
+      </div>` : ''}</div>
     <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['gn', 'GN'], ['arme', 'Armes'], ['lieu', 'Lieux']]
-      .map(([v, l]) => `<option value="${v}" ${v === histType ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+      .map(([v, l]) => `<option value="${v}" ${v === histType ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      ${days.length ? `<label>Jour<select id="hday">${days.map(d => `<option value="${d}" ${d === day ? 'selected' : ''}>${new Date(d + 'T12:00').toLocaleDateString('fr-FR')}</option>`).join('')}</select></label>` : ''}</div>
     ${rows.length ? `<div class="scroll"><table><thead><tr><th>Date</th><th>Auteur</th><th>Objet</th><th>Champ</th><th>Changement</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${when(r.at)}</td><td>${esc(r.actor)}</td>
         <td>${r.object_type === 'entraînement' ? `<a href="#entrainement-${esc(r.object_id)}">${esc(r.label || 'Entraînement ' + r.object_id)}</a>`
@@ -1005,6 +1016,7 @@ document.addEventListener('click', async e => {
     if (el.dataset.back) return await showTraining(el.dataset.back);
     if (el.dataset.mo) {
       monthStart = el.dataset.mo === '0' ? firstOfMonth(new Date()) : new Date(monthStart.getFullYear(), monthStart.getMonth() + Number(el.dataset.mo), 1);
+    if (el.dataset.hday) { histDay = el.dataset.hday; return await renderHistory(); }
       return await renderPlanning();
     }
     if (el.id === 'new-t') return await editForm(null);
@@ -1202,7 +1214,8 @@ document.addEventListener('change', async e => {
     catch (err) { toast(err.message); }
     return renderBotChannel();
   }
-  if (e.target.id === 'htype') { histType = e.target.value; return renderHistory().catch(err => toast(err.message)); }
+  if (e.target.id === 'hday') { histDay = e.target.value; return renderHistory().catch(err => toast(err.message)); }
+  if (e.target.id === 'htype') { histType = e.target.value; histDay = ''; return renderHistory().catch(err => toast(err.message)); }
   const id = e.target.dataset.role;
   if (id) {
     try { await api(`/users/${encodeURIComponent(id)}/role`, { method: 'PUT', body: { role: e.target.value } }); toast('Rôle mis à jour'); }

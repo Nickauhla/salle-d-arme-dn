@@ -107,7 +107,7 @@ Toute modification est enregistrée dans un journal unique, en ajout seul : une 
 
 - Contenu d’une entrée : date et heure, auteur (compte Discord), objet concerné (entraînement, GN, exercice, profil), champ modifié, ancienne valeur, nouvelle valeur, commentaire facultatif.
 - Couvre : planning et entraînements (création, modification, annulation, programme), GN, exercices, profils (niveau, maîtrises, rôle).
-- Consultation : un onglet « Historique » sur chaque fiche, et une page de journal global filtrable par auteur, type d’objet et période, réservée aux référents.
+- Consultation : un onglet « Historique » sur chaque fiche, et une page de journal global filtrable par auteur, type d’objet et période, réservée aux référents. Le journal global montre une page par jour (heure locale), le plus récent d’abord, avec jour précédent / suivant et choix du jour.
 - Les inscriptions et désinscriptions sont aussi tracées (pour savoir qui s’est désisté et quand).
 
 ## Intégration Discord
@@ -230,6 +230,7 @@ Les six lots sont en ligne sur [salle-d-arme-dn.pages.dev](https://salle-d-arme-
 
 | Commit | Évolution |
 | --- | --- |
+| (à venir) | Journal global : une page par jour |
 | cadb235 | Bibliothèque (exercice, jeu, référence), refus commentés, groupes réservés aux confirmés, page Niveaux, Google Agenda |
 | f6aaff6 | Avatar et bannière du bot Discord |
 | 9eaf383 | Suppression définitive des séances annulées |
