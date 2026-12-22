@@ -230,7 +230,7 @@ Les six lots sont en ligne sur [salle-d-arme-dn.pages.dev](https://salle-d-arme-
 
 | Commit | Évolution |
 | --- | --- |
-| (à venir) | Journal global : une page par jour |
+| 537ba0d | Journal global : une page par jour |
 | cadb235 | Bibliothèque (exercice, jeu, référence), refus commentés, groupes réservés aux confirmés, page Niveaux, Google Agenda |
 | f6aaff6 | Avatar et bannière du bot Discord |
 | 9eaf383 | Suppression définitive des séances annulées |
