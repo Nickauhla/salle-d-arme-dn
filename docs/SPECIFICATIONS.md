@@ -169,6 +169,7 @@ Tout est hébergé chez Cloudflare, dans l’offre gratuite à l’échelle d’
 - Code source sur GitHub, déploiement automatique sur Cloudflare à chaque push.
 - Secrets (jeton du bot, clé OAuth) stockés dans les variables chiffrées de Cloudflare, jamais dans le dépôt.
 - Adresse : sous-domaine gratuit \*.pages.dev. Vidéos : seul le lien YouTube est stocké, affiché via youtube-nocookie.com.
+- Site installable (PWA) sur téléphone et ordinateur : manifeste, icônes au blason, ouverture en plein écran. Pas de mode hors ligne ni de notifications push.
 
 ## Modèle de données
 
