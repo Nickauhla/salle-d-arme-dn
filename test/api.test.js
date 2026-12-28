@@ -197,6 +197,37 @@ test('API GN : participation, covoiturage, matériel', async () => {
   const g = (await api.call('zoe', 'POST', `/larps/${id}/gear`, { kind: 'lend', description: 'Bouclier rond' })).data.gear[0];
   assert.equal((await api.call('gus', 'DELETE', `/gear/${g.id}`)).status, 403);
   assert.equal((await api.call('zoe', 'DELETE', `/gear/${g.id}`)).data.gear.length, 0);
+
+  // Tout est journalisé, y compris le retrait par un autre que le conducteur ; une action sans effet ne l'est pas.
+  await api.call('zoe', 'POST', `/larps/${id}/gear`, { kind: 'need', description: 'Cape' });
+  assert.deepEqual((await audit('gn', id)).filter(a => /voitur|matériel/.test(a.field)).map(a => [a.actor_id, a.field, a.before, a.after]), [
+    ['gus', 'covoiturage de gus', null, 'Nancy, 1 place'],
+    ['zoe', 'passagers de gus (covoiturage)', null, 'zoe'],
+    ['zoe', 'passagers de gus (covoiturage)', 'zoe', null],
+    ['orga', 'covoiturage de gus', 'Nancy, 1 place', null],
+    ['zoe', 'matériel prêté par zoe', null, 'Bouclier rond'],
+    ['zoe', 'matériel prêté par zoe', 'Bouclier rond', null],
+    ['zoe', 'matériel recherché par zoe', null, 'Cape'],
+  ]);
+});
+
+test('API GN : chef et description d’un groupe journalisés', async () => {
+  const id = await newLarp();
+  await api.call('orga', 'POST', `/larps/${id}/groups`, { name: 'Loups', leader_id: 'chef' });
+  const [{ id: gid }] = (await api.call('orga', 'GET', `/larps/${id}`)).data.groups;
+  const put = body => api.call('orga', 'PUT', `/larps/${id}/groups/${gid}`, body);
+  await put({ name: 'Loups', leader_name: 'Martin', description: 'Rôdeurs' });
+  await put({ name: 'Loups', leader_name: 'Martin', description: 'Rôdeurs' });   // rien de changé : rien au journal
+  await put({ name: 'Ours' });
+  assert.deepEqual((await audit('gn', id)).filter(a => /groupe/.test(a.field)).map(a => [a.field, a.before, a.after]), [
+    ['groupe créé', null, 'Loups'],
+    ['chef du groupe Loups', null, 'chef'],
+    ['chef du groupe Loups', 'chef', 'Martin'],
+    ['description du groupe Loups', null, 'Rôdeurs'],
+    ['groupe renommé', 'Loups', 'Ours'],
+    ['chef du groupe Ours', 'Martin', null],
+    ['description du groupe Ours', 'Rôdeurs', null],
+  ]);
 });
 
 test('API GN : groupes selon le mode', async () => {

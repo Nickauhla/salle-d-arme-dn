@@ -7,7 +7,7 @@ export const canEdit = u => u?.role === 'referent' || u?.role === 'admin';
 
 // ---------- session signée : "<uid>.<expiration ms>.<hmac>" ----------
 const enc = new TextEncoder();
-const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+export const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 async function hmac(secret, data) {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -41,7 +41,8 @@ export async function verifySession(secret, token, now = Date.now()) {
 
 // ---------- validation des saisies ----------
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+// 'AAAA-MM-JJ' d'un jour qui existe : Date.parse accepte le 31 février et le reporte en mars.
+export const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && !isNaN(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export function cleanTraining(b = {}) {
@@ -52,16 +53,15 @@ export function cleanTraining(b = {}) {
     start_time: str(b.start_time, 5),
     end_time: str(b.end_time, 5),
     place: str(b.place, 160),
-    level: b.level === '' || b.level == null ? null : Number(b.level),
+    level: cleanLevel(b.level),
     gear: str(b.gear, 1000),
     larp_id: posInt(b.larp_id),
     ...coords(b),
   };
   if (!t.title) throw new Invalid('Le titre est obligatoire.');
-  if (!DATE.test(t.date) || isNaN(Date.parse(t.date))) throw new Invalid('Date invalide.');
+  if (!isDate(t.date)) throw new Invalid('Date invalide.');
   if (!TIME.test(t.start_time) || !TIME.test(t.end_time)) throw new Invalid('Heure invalide.');
   if (t.end_time <= t.start_time) throw new Invalid('La fin doit être après le début.');
-  if (t.level !== null && !(Number.isInteger(t.level) && t.level >= 1 && t.level <= 5)) throw new Invalid('Niveau entre 1 et 5.');
   return t;
 }
 
@@ -96,14 +96,13 @@ export function cleanExercise(b = {}) {
     kind: b.kind ?? 'exercise',
     title: str(b.title, 120),
     weapons: list(b.weapons, 200),
-    level: b.level === '' || b.level == null ? null : Number(b.level),
+    level: cleanLevel(b.level),
     minutes: b.minutes === '' || b.minutes == null ? null : Number(b.minutes),
     participants: str(b.participants, 40),
     tags: list(b.tags, 200),
   };
   if (!KINDS.includes(e.kind)) throw new Invalid('Type de fiche inconnu.');
   if (!e.title) throw new Invalid('Le titre est obligatoire.');
-  if (e.level !== null && !(Number.isInteger(e.level) && e.level >= 1 && e.level <= 5)) throw new Invalid('Niveau entre 1 et 5.');
   if (e.minutes !== null && !(Number.isInteger(e.minutes) && e.minutes >= 0 && e.minutes <= 600)) throw new Invalid('Durée invalide.');
   if (e.kind === 'reference') Object.assign(e, { minutes: null, participants: '' });   // sans objet pour une référence
   return e;
@@ -172,7 +171,7 @@ export function cleanLarp(b = {}) {
     ...coords(b),
   };
   if (!l.name) throw new Invalid('Le nom du GN est obligatoire.');
-  if (!DATE.test(l.start_date) || !DATE.test(l.end_date) || isNaN(Date.parse(l.start_date)) || isNaN(Date.parse(l.end_date))) throw new Invalid('Dates invalides.');
+  if (!isDate(l.start_date) || !isDate(l.end_date)) throw new Invalid('Dates invalides.');
   if (l.end_date < l.start_date) throw new Invalid('La fin doit être après le début.');
   if (l.url && !/^https?:\/\/[^\s]+$/.test(l.url)) throw new Invalid('Le lien doit commencer par http:// ou https://.');
   return l;
@@ -251,13 +250,16 @@ export async function verifyDiscord(publicKeyHex, signatureHex, timestamp, body)
   } catch { return false; }
 }
 
+export const trainingUrl = (origin, id) => `${origin}/#entrainement-${id}`;
+export const leadsLine = t => `Référents : ${t.leads?.length ? t.leads.map(l => l.name).join(', ') : 'à définir'}`;
+
 // Message du bot pour un entraînement : embed + boutons d'inscription.
 export function discordMessage(t, registrants, origin) {
-  const url = `${origin}/#entrainement-${t.id}`;
+  const url = trainingUrl(origin, t.id);
   const lines = [`**${frDate(t.date)}**, ${t.start_time} – ${t.end_time}${t.place ? ` · ${t.place}` : ''}`];
   const sub = [t.theme, t.level && `niveau ${t.level} conseillé`].filter(Boolean).join(' · ');
   if (sub) lines.push(sub);
-  lines.push(`Référents : ${t.leads?.length ? t.leads.map(l => l.name).join(', ') : 'à définir'}`);
+  lines.push(leadsLine(t));
   const names = registrants.map(r => r.name);
   let shown = names.slice(0, 40).join(', ') + (names.length > 40 ? ` et ${names.length - 40} autres` : '');
   if (shown.length > 1024) shown = shown.slice(0, 1020) + '…';
@@ -298,7 +300,7 @@ export const feedbackTime = (now = new Date()) =>
 export const feedbackRequest = (t, origin) => ({
   content: `🗡️ **Merci de ta présence à l’entraînement d’aujourd’hui !**\n*${t.title} — ${frDate(t.date)}*\n\n`
     + 'Comment ça s’est passé pour toi ? Ce qui t’a plu, ce qui t’a manqué, un exercice trop dur ou trop facile, une idée pour la prochaine fois…\n'
-    + `Ton retour n’est lu que par les référents. Tu as ${FEEDBACK_DAYS} jours pour le donner, ici ou sur la fiche : ${origin}/#entrainement-${t.id}`,
+    + `Ton retour n’est lu que par les référents. Tu as ${FEEDBACK_DAYS} jours pour le donner, ici ou sur la fiche : ${trainingUrl(origin, t.id)}`,
   components: [{ type: 1, components: [{ type: 2, style: 1, label: 'Donner mon avis', custom_id: `fb:${t.id}` }] }],
   allowed_mentions: { parse: [] },
 });
@@ -318,7 +320,7 @@ export const MAX_SERIES = 60;
 
 // Dates d'une série entre from et to inclus. weekday : 0 = lundi … 6 = dimanche.
 export function seriesDates(from, to, weekday) {
-  if (!DATE.test(from) || !DATE.test(to)) throw new Invalid('Dates de série invalides.');
+  if (!isDate(from) || !isDate(to)) throw new Invalid('Dates de série invalides.');
   if (!(Number.isInteger(weekday) && weekday >= 0 && weekday <= 6)) throw new Invalid('Jour de la semaine invalide.');
   if (to < from) throw new Invalid('La date de fin doit être après la date de début.');
   const d = new Date(from + 'T00:00:00Z'), end = new Date(to + 'T00:00:00Z'), out = [];

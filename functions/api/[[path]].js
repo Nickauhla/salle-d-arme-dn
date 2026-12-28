@@ -3,16 +3,21 @@
 // SESSION_SECRET, ADMIN_IDS (ids Discord séparés par des virgules), DEV_LOGIN (=1 en local seulement).
 // Bot (facultatif, désactivé si absent) : DISCORD_BOT_TOKEN, DISCORD_PUBLIC_KEY, CRON_SECRET,
 // DISCORD_CHANNEL_ID (salon par défaut tant qu'aucun admin n'en a choisi un sur la page Membres).
+// File des MP : DM_QUEUE (liaison de wrangler.toml), lue par le Worker de cron/.
 // Google Agenda (facultatif) : GOOGLE_SERVICE_ACCOUNT, GOOGLE_CALENDAR_ID (voir src/gcal.js).
-import { Invalid, ROLES, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
-  cleanExercise, cleanBlocks, blocksText, parisDate, frDate, verifyDiscord, discordMessage, sameString,
+import { Invalid, ROLES, SESSION_DAYS, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
+  cleanExercise, cleanBlocks, blocksText, isDate, parisDate, frDate, trainingUrl, verifyDiscord, discordMessage, sameString,
   cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, cleanPlace, LARP_STATUS, GROUP_MODES, cleanGroup,
   FEEDBACK_DAYS, cleanFeedback, feedbackOpen, feedbackTime, feedbackRequest, feedbackModal } from '../../src/lib.js';
 import { gcalReady, pushEvent, dropEvent } from '../../src/gcal.js';
+import { discordApi, sendDM } from '../../src/discord.js';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
 const fail = (status, error) => json({ error }, status);
+// Lectures D1 : toutes les lignes, ou la première (null si aucune).
+const all = async (env, sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results;
+const one = (env, sql, ...args) => env.DB.prepare(sql).bind(...args).first();
 class Denied extends Error {}
 class Conflict extends Error {}
 
@@ -46,7 +51,7 @@ export async function onRequest({ request, env, waitUntil }) {
     const me = await currentUser(request, env);
     if (!me) return fail(401, 'Non connecté.');
     if (upload) return await uploadImage(request, env, me);
-    const body = method === 'GET' ? null : await request.json();
+    const body = method === 'GET' ? null : await request.json() ?? {};
     for (const [m, re, fn] of ROUTES) {
       const match = m === method && path.match(re);
       if (match) return await fn({ env, me, url, body, params: match.slice(1), bg });
@@ -67,7 +72,7 @@ const requireAdmin = me => { if (me.role !== 'admin') throw new Denied('Action r
 // ---------- authentification ----------
 async function currentUser(request, env) {
   const uid = await verifySession(env.SESSION_SECRET, getCookie(request, 'sid'));
-  return uid ? env.DB.prepare('SELECT id, name, avatar, role FROM users WHERE id = ?').bind(uid).first() : null;
+  return uid ? one(env, 'SELECT id, name, avatar, role FROM users WHERE id = ?', uid) : null;
 }
 
 function login(url, env) {
@@ -119,7 +124,7 @@ function upsertUser(env, user) {
 
 async function signIn(env, uid) {
   const h = new Headers({ location: '/' });
-  h.append('set-cookie', cookie('sid', await signSession(env.SESSION_SECRET, uid), 30 * 86400));
+  h.append('set-cookie', cookie('sid', await signSession(env.SESSION_SECRET, uid), SESSION_DAYS * 86400));
   h.append('set-cookie', cookie('oauth_state', '', 0));
   return new Response(null, { status: 302, headers: h });
 }
@@ -136,23 +141,26 @@ async function devLogin(url, env) {
 }
 
 // ---------- journal ----------
-// Dans un batch qui vient d'insérer un entraînement, NEW_ID le désigne (le batch D1 est une transaction).
-const NEW_ID = '(SELECT max(id) FROM trainings)';
 const txt = v => v == null ? null : String(v);
-const auditStmt = (env, actor, type, id, field, before, after, comment = null) => id === NEW_ID
-  ? env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after, comment) VALUES (?, ?, ${NEW_ID}, ?, ?, ?, ?)`)
-    .bind(actor, type, field, txt(before), txt(after), comment)
-  : env.DB.prepare('INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after, comment) VALUES (?, ?, ?, ?, ?, ?, ?)')
+const auditStmt = (env, actor, type, id, field, before, after, comment = null) =>
+  env.DB.prepare('INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after, comment) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .bind(actor, type, String(id), field, txt(before), txt(after), comment);
+// Création : l'objet est la dernière ligne insérée dans table par le même batch (le batch D1 est une transaction).
+const auditNew = (env, actor, type, table, text) =>
+  env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, after) SELECT ?, ?, max(id), 'création', ? FROM ${table}`)
+    .bind(actor, type, text);
+const historyOf = (env, type, id) => all(env, `SELECT a.at, a.field, a.before, a.after, a.comment, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
+  WHERE a.object_type = ? AND a.object_id = ? ORDER BY a.id DESC LIMIT 100`, type, String(id));
 
 // ---------- verrous d'édition ----------
 // Un entraînement ou un GN existant n'est modifiable que par le détenteur du verrou (jeton propre à l'onglet).
 // Le verrou expire 15 min après la dernière activité ; un verrou expiré reste valable tant que personne ne l'a repris.
 const LOCK_TABLE = { training: 'trainings', larp: 'larps', exercise: 'exercises', place: 'places' };
 const LOCK_TTL = "datetime('now', '-15 minutes')";
-const lockHolder = (env, type, id) => env.DB.prepare(
-  `SELECT l.token, l.user_id, l.at, l.at < ${LOCK_TTL} AS expired, u.name FROM edit_locks l JOIN users u ON u.id = l.user_id
-   WHERE l.object_type = ? AND l.object_id = ?`).bind(type, Number(id)).first();
+const lockHolder = (env, type, id) => one(env, `SELECT l.token, l.user_id, l.at, l.at < ${LOCK_TTL} AS expired, u.name FROM edit_locks l JOIN users u ON u.id = l.user_id
+   WHERE l.object_type = ? AND l.object_id = ?`, type, Number(id));
+const unlockStmt = (env, type, id, token) =>
+  env.DB.prepare('DELETE FROM edit_locks WHERE object_type = ? AND object_id = ? AND token = ?').bind(type, Number(id), String(token));
 const lockedBy = h => new Conflict(`En cours de modification par ${h.name}. Réessaie plus tard (le verrou se libère au plus tard 15 minutes après sa dernière action).`);
 const lockLost = () => new Conflict('Ton verrou de modification n’est plus valable (15 minutes sans action, ou fiche ouverte ailleurs) : recharge la fiche avant de modifier.');
 
@@ -160,10 +168,10 @@ const lockLost = () => new Conflict('Ton verrou de modification n’est plus val
 async function takeLock({ env, me, body, params: [type, id] }) {
   // Un exercice proposé est aussi modifiable par son auteur : mêmes droits que pour l'enregistrer.
   if (type !== 'exercise') requireEdit(me);
-  const row = await env.DB.prepare(`SELECT * FROM ${LOCK_TABLE[type]} WHERE id = ?`).bind(id).first();
+  const row = await one(env, `SELECT * FROM ${LOCK_TABLE[type]} WHERE id = ?`, id);
   if (!row || (type === 'exercise' && !canSee(me, row))) return fail(404, 'Introuvable.');
   if (type === 'exercise' && !canModify(me, row)) throw new Denied('Seul un référent peut modifier un exercice validé.');
-  if (body?.token) {
+  if (body.token) {
     const r = await env.DB.prepare("UPDATE edit_locks SET at = datetime('now') WHERE object_type = ? AND object_id = ? AND token = ?")
       .bind(type, Number(id), String(body.token)).run();
     if (!r.meta.changes) throw lockLost();
@@ -181,32 +189,36 @@ async function takeLock({ env, me, body, params: [type, id] }) {
 }
 
 async function dropLock({ env, body, params: [type, id] }) {
-  await env.DB.prepare('DELETE FROM edit_locks WHERE object_type = ? AND object_id = ? AND token = ?').bind(type, Number(id), String(body?.token)).run();
+  await unlockStmt(env, type, id, body.token).run();
   return json({ ok: true });
 }
 
 // Action sans formulaire (suppression, changement de statut) : refusée si un autre membre modifie la fiche.
+// Renvoie l'ordre qui efface le verrou, à joindre au batch d'une suppression.
 async function checkFree(env, me, type, id) {
   const h = await lockHolder(env, type, id);
   if (h && !h.expired && h.user_id !== me.id) throw lockedBy(h);
+  return env.DB.prepare('DELETE FROM edit_locks WHERE object_type = ? AND object_id = ?').bind(type, Number(id));
 }
 
 // Avant d'enregistrer : le jeton doit être celui du verrou en place. Renvoie l'ordre qui libère le verrou.
 async function checkLock(env, type, id, token) {
   const h = await lockHolder(env, type, id);
   if (!h || h.token !== String(token)) throw h && !h.expired ? lockedBy(h) : lockLost();
-  return env.DB.prepare('DELETE FROM edit_locks WHERE object_type = ? AND object_id = ? AND token = ?').bind(type, Number(id), h.token);
+  return unlockStmt(env, type, id, h.token);
 }
 
 // ---------- notifications ----------
 // Ordre d'insertion à glisser dans un batch. Personne n'est notifié de sa propre action.
 const notify = (env, me, uid, text, link) => uid && uid !== me.id
   ? [env.DB.prepare('INSERT INTO notifications (user_id, text, link) VALUES (?, ?, ?)').bind(uid, text, link)] : [];
+// À tous les référents et admins. newIn : table dont la dernière ligne insérée par le batch complète le lien.
+const notifyEditors = (env, me, text, link, newIn = null) => env.DB.prepare(`INSERT INTO notifications (user_id, text, link)
+  SELECT id, ?, ?${newIn ? ` || (SELECT max(id) FROM ${newIn})` : ''} FROM users WHERE role IN ('referent', 'admin') AND id <> ?`).bind(text, link, me.id);
 
 async function listNotifications({ env, me }) {
-  const { results } = await env.DB.prepare(
-    'SELECT id, text, link, created_at, read_at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 30').bind(me.id).all();
-  const { n } = await env.DB.prepare('SELECT count(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL').bind(me.id).first();
+  const results = await all(env, 'SELECT id, text, link, created_at, read_at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 30', me.id);
+  const { n } = await one(env, 'SELECT count(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL', me.id);
   return json({ unread: n, items: results });
 }
 
@@ -217,22 +229,18 @@ async function readNotifications({ env, me, params: [id] }) {
   return listNotifications({ env, me });
 }
 
-// Récapitulatif quotidien en MP : les notifications non lues pas encore signalées. MP fermés : ignoré.
+// Récapitulatif quotidien en MP : les notifications non lues pas encore signalées.
 async function sendDigests(env, origin) {
   if (!env.DISCORD_BOT_TOKEN) return 0;
-  const { results } = await env.DB.prepare(
-    'SELECT id, user_id, text FROM notifications WHERE read_at IS NULL AND sent_at IS NULL ORDER BY id').all();
+  const results = await all(env, 'SELECT id, user_id, text FROM notifications WHERE read_at IS NULL AND sent_at IS NULL ORDER BY id');
   const byUser = Map.groupBy(results, n => n.user_id);
   let sent = 0;
   for (const [uid, list] of byUser) {
-    if (discordIds([{ id: uid }]).length) try {
-      const dm = await discordApi(env, '/users/@me/channels', 'POST', { recipient_id: uid });
-      const lines = list.slice(-10).map(n => `• ${n.text}`).join('\n');
-      await discordApi(env, `/channels/${dm.id}/messages`, 'POST', {
-        content: `${list.length} nouvelle${list.length > 1 ? 's' : ''} notification${list.length > 1 ? 's' : ''} sur La Salle d’Armes :\n${lines}${list.length > 10 ? '\n…' : ''}\n${origin}`,
-      });
-      sent++;
-    } catch (e) { console.error('récap', uid, e.message); }
+    // 150 caractères par ligne : un message Discord est limité à 2000, au-delà il serait refusé et le récap perdu.
+    const lines = list.slice(-10).map(n => `• ${n.text.length > 150 ? n.text.slice(0, 149) + '…' : n.text}`).join('\n'), s = list.length > 1 ? 's' : '';
+    sent += await queueDMs(env, [{ id: uid }], {
+      content: `${list.length} nouvelle${s} notification${s} sur La Salle d’Armes :\n${lines}${list.length > 10 ? '\n…' : ''}\n${origin}`,
+    }, 'récap');
     await env.DB.prepare("UPDATE notifications SET sent_at = datetime('now') WHERE user_id = ? AND sent_at IS NULL AND id <= ?")
       .bind(uid, list.at(-1).id).run();
   }
@@ -242,24 +250,18 @@ async function sendDigests(env, origin) {
 // ---------- utilisateurs ----------
 async function listUsers({ env, me }) {
   requireEdit(me);
-  const { results } = await env.DB.prepare('SELECT id, name, avatar, role, level FROM users ORDER BY name COLLATE NOCASE').all();
-  return json(results);
+  return json(await all(env, 'SELECT id, name, avatar, role, level FROM users ORDER BY name COLLATE NOCASE'));
 }
 
 // ---------- profils, niveaux, maîtrises ----------
 async function getProfile({ env, me, params: [id] }) {
   if (id !== me.id && !canEdit(me)) throw new Denied('Tu ne peux voir que ton propre profil.');
-  const u = await env.DB.prepare('SELECT id, name, avatar, role, level, created_at, feedback_dm FROM users WHERE id = ?').bind(id).first();
+  const u = await one(env, 'SELECT id, name, avatar, role, level, created_at, feedback_dm FROM users WHERE id = ?', id);
   if (!u) return fail(404, 'Membre introuvable.');
-  u.masteries = (await env.DB.prepare(
-    'SELECT w.id AS weapon_id, w.name, m.tier FROM user_masteries m JOIN weapons w ON w.id = m.weapon_id WHERE m.user_id = ? ORDER BY w.position, w.name')
-    .bind(id).all()).results;
-  u.history = (await env.DB.prepare(
-    `SELECT a.at, a.field, a.before, a.after, a.comment, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
-     WHERE a.object_type = 'profil' AND a.object_id = ? ORDER BY a.id DESC LIMIT 100`).bind(id).all()).results;
-  u.trainings = (await env.DB.prepare(
-    `SELECT t.id, t.title, t.date FROM registrations r JOIN trainings t ON t.id = r.training_id
-     WHERE r.user_id = ? AND t.cancelled = 0 ORDER BY t.date DESC LIMIT 20`).bind(id).all()).results;
+  u.masteries = await all(env, 'SELECT w.id AS weapon_id, w.name, m.tier FROM user_masteries m JOIN weapons w ON w.id = m.weapon_id WHERE m.user_id = ? ORDER BY w.position, w.name', id);
+  u.history = await historyOf(env, 'profil', id);
+  u.trainings = await all(env, `SELECT t.id, t.title, t.date FROM registrations r JOIN trainings t ON t.id = r.training_id
+     WHERE r.user_id = ? AND t.cancelled = 0 ORDER BY t.date DESC LIMIT 20`, id);
   return json(u);
 }
 
@@ -267,17 +269,17 @@ async function getProfile({ env, me, params: [id] }) {
 const editTarget = async (env, me, id) => {
   requireEdit(me);
   if (id === me.id && me.role !== 'admin') throw new Denied('Un autre référent doit modifier ton niveau.');
-  const u = await env.DB.prepare('SELECT id, level FROM users WHERE id = ?').bind(id).first();
+  const u = await one(env, 'SELECT id, level FROM users WHERE id = ?', id);
   if (!u) throw new Invalid('Membre introuvable.');
   return u;
 };
 
 async function setLevel({ env, me, body, params: [id] }) {
   const u = await editTarget(env, me, id);
-  const level = cleanLevel(body?.level);
+  const level = cleanLevel(body.level);
   if (u.level !== level) await env.DB.batch([
     env.DB.prepare('UPDATE users SET level = ? WHERE id = ?').bind(level, id),
-    auditStmt(env, me.id, 'profil', id, 'niveau', u.level, level, cleanComment(body?.comment)),
+    auditStmt(env, me.id, 'profil', id, 'niveau', u.level, level, cleanComment(body.comment)),
   ]);
   return json({ ok: true });
 }
@@ -285,43 +287,47 @@ async function setLevel({ env, me, body, params: [id] }) {
 const TIER = ['aucune', 'initié', 'confirmé', 'maître'];
 async function setMastery({ env, me, body, params: [id, wid] }) {
   const u = await editTarget(env, me, id);
-  const w = await env.DB.prepare('SELECT id, name FROM weapons WHERE id = ?').bind(wid).first();
+  const w = await one(env, 'SELECT id, name FROM weapons WHERE id = ?', wid);
   if (!w) throw new Invalid('Arme inconnue.');
-  const tier = cleanTier(body?.tier, u.level);
-  const old = (await env.DB.prepare('SELECT tier FROM user_masteries WHERE user_id = ? AND weapon_id = ?').bind(id, wid).first())?.tier || 0;
+  const tier = cleanTier(body.tier, u.level);
+  const old = (await one(env, 'SELECT tier FROM user_masteries WHERE user_id = ? AND weapon_id = ?', id, wid))?.tier || 0;
   if (old !== tier) await env.DB.batch([
     tier ? env.DB.prepare(`INSERT INTO user_masteries (user_id, weapon_id, tier) VALUES (?, ?, ?)
              ON CONFLICT(user_id, weapon_id) DO UPDATE SET tier = excluded.tier`).bind(id, wid, tier)
       : env.DB.prepare('DELETE FROM user_masteries WHERE user_id = ? AND weapon_id = ?').bind(id, wid),
-    auditStmt(env, me.id, 'profil', id, `maîtrise ${w.name}`, TIER[old], TIER[tier], cleanComment(body?.comment)),
+    auditStmt(env, me.id, 'profil', id, `maîtrise ${w.name}`, TIER[old], TIER[tier], cleanComment(body.comment)),
   ]);
   return json({ ok: true });
 }
 
 // ---------- armes (liste configurable) ----------
 async function listWeapons({ env }) {
-  return json((await env.DB.prepare('SELECT id, name FROM weapons ORDER BY position, name').all()).results);
+  return json(await all(env, 'SELECT id, name FROM weapons ORDER BY position, name'));
+}
+
+// Nom d'arme saisi, obligatoire et unique (id : l'arme renommée).
+async function weaponName(env, body, id = null) {
+  const name = String(body.name ?? '').trim().slice(0, 60);
+  if (!name) throw new Invalid('Nom d’arme obligatoire.');
+  if (await one(env, 'SELECT 1 FROM weapons WHERE name = ? AND id IS NOT ?', name, id)) throw new Invalid('Cette arme existe déjà.');
+  return name;
 }
 
 async function addWeapon({ env, me, body }) {
   requireEdit(me);
-  const name = String(body?.name ?? '').trim().slice(0, 60);
-  if (!name) throw new Invalid('Nom d’arme obligatoire.');
-  if (await env.DB.prepare('SELECT 1 FROM weapons WHERE name = ?').bind(name).first()) throw new Invalid('Cette arme existe déjà.');
+  const name = await weaponName(env, body);
   await env.DB.batch([
     env.DB.prepare('INSERT INTO weapons (name, position) VALUES (?, (SELECT coalesce(max(position), 0) + 1 FROM weapons))').bind(name),
-    env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'arme', (SELECT max(id) FROM weapons), 'création', NULL, ?)`).bind(me.id, name),
+    auditNew(env, me.id, 'arme', 'weapons', name),
   ]);
   return listWeapons({ env });
 }
 
 async function renameWeapon({ env, me, body, params: [id] }) {
   requireEdit(me);
-  const name = String(body?.name ?? '').trim().slice(0, 60);
-  if (!name) throw new Invalid('Nom d’arme obligatoire.');
-  const w = await env.DB.prepare('SELECT name FROM weapons WHERE id = ?').bind(id).first();
+  const w = await one(env, 'SELECT name FROM weapons WHERE id = ?', id);
   if (!w) return fail(404, 'Arme introuvable.');
-  if (await env.DB.prepare('SELECT 1 FROM weapons WHERE name = ? AND id <> ?').bind(name, id).first()) throw new Invalid('Cette arme existe déjà.');
+  const name = await weaponName(env, body, id);
   if (w.name !== name) await env.DB.batch([
     env.DB.prepare('UPDATE weapons SET name = ? WHERE id = ?').bind(name, id),
     // Les catégories des exercices sont stockées par nom : on suit le renommage.
@@ -334,9 +340,9 @@ async function renameWeapon({ env, me, body, params: [id] }) {
 
 async function setRole({ env, me, body, params: [id] }) {
   requireAdmin(me);
-  if (!ROLES.includes(body?.role)) throw new Invalid('Rôle inconnu.');
+  if (!ROLES.includes(body.role)) throw new Invalid('Rôle inconnu.');
   if (id === me.id) throw new Invalid('Tu ne peux pas changer ton propre rôle.');
-  const user = await env.DB.prepare('SELECT id, role FROM users WHERE id = ?').bind(id).first();
+  const user = await one(env, 'SELECT id, role FROM users WHERE id = ?', id);
   if (!user) return fail(404, 'Membre introuvable.');
   if (user.role !== body.role) await env.DB.batch([
     env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(body.role, id),
@@ -347,33 +353,28 @@ async function setRole({ env, me, body, params: [id] }) {
 
 // ---------- entraînements ----------
 async function attachLeads(env, trainings) {
-  if (!trainings.length) return trainings;
-  const ids = trainings.map(t => t.id);
-  const { results } = await env.DB.prepare(
-    `SELECT tl.training_id, u.id, u.name, u.avatar FROM training_leads tl JOIN users u ON u.id = tl.user_id
-     WHERE tl.training_id IN (${ids.map(() => '?').join(',')}) ORDER BY u.name COLLATE NOCASE`).bind(...ids).all();
+  // Ids en un seul paramètre JSON : D1 refuse plus de 100 paramètres par requête.
+  const results = await all(env, `SELECT tl.training_id, u.id, u.name, u.avatar FROM training_leads tl JOIN users u ON u.id = tl.user_id
+     WHERE tl.training_id IN (SELECT value FROM json_each(?)) ORDER BY u.name COLLATE NOCASE`, JSON.stringify(trainings.map(t => t.id)));
   for (const t of trainings) t.leads = results.filter(r => r.training_id === t.id).map(({ training_id, ...u }) => u);
   return trainings;
 }
 
 async function listTrainings({ env, me, url }) {
   const from = url.searchParams.get('from'), to = url.searchParams.get('to');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(to || '')) throw new Invalid('Paramètres from et to attendus (AAAA-MM-JJ).');
-  const { results } = await env.DB.prepare(
-    `SELECT t.*, (SELECT name FROM larps WHERE id = t.larp_id) AS larp_name,
+  if (!isDate(from) || !isDate(to)) throw new Invalid('Paramètres from et to attendus (AAAA-MM-JJ).');
+  const results = await all(env, `SELECT t.*, (SELECT name FROM larps WHERE id = t.larp_id) AS larp_name,
        (SELECT count(*) FROM registrations r WHERE r.training_id = t.id) AS reg_count,
        EXISTS (SELECT 1 FROM registrations r WHERE r.training_id = t.id AND r.user_id = ?) AS registered
-     FROM trainings t WHERE t.date BETWEEN ? AND ? ORDER BY t.date, t.start_time, t.title`).bind(me.id, from, to).all();
+     FROM trainings t WHERE t.date BETWEEN ? AND ? ORDER BY t.date, t.start_time, t.title`, me.id, from, to);
   return json(await attachLeads(env, results));
 }
 
 async function loadTraining(env, id) {
-  const t = await env.DB.prepare('SELECT t.*, (SELECT name FROM larps WHERE id = t.larp_id) AS larp_name FROM trainings t WHERE t.id = ?').bind(id).first();
+  const t = await one(env, 'SELECT t.*, (SELECT name FROM larps WHERE id = t.larp_id) AS larp_name FROM trainings t WHERE t.id = ?', id);
   if (!t) return null;
-  const { results } = await env.DB.prepare('SELECT minutes, label, note, exercise_id FROM program_items WHERE training_id = ? ORDER BY position').bind(id).all();
-  t.program = results;
-  t.registrants = (await env.DB.prepare(
-    `SELECT u.id, u.name, u.avatar, u.level FROM registrations r JOIN users u ON u.id = r.user_id WHERE r.training_id = ? ORDER BY r.created_at, u.name`).bind(id).all()).results;
+  t.program = await all(env, 'SELECT minutes, label, note, exercise_id FROM program_items WHERE training_id = ? ORDER BY position', id);
+  t.registrants = await all(env, `SELECT u.id, u.name, u.avatar, u.level FROM registrations r JOIN users u ON u.id = r.user_id WHERE r.training_id = ? ORDER BY r.created_at, u.name`, id);
   await attachLeads(env, [t]);
   return t;
 }
@@ -385,12 +386,7 @@ async function getTraining({ env, me, params: [id] }) {
   t.open = isOpen(t);
   t.feedback = await trainingFeedback(env, me, id);
   t.feedback_open = t.registered && !t.cancelled && feedbackOpen(t.date);
-  if (canEdit(me)) {
-    const { results } = await env.DB.prepare(
-      `SELECT a.at, a.field, a.before, a.after, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
-       WHERE a.object_type = 'entraînement' AND a.object_id = ? ORDER BY a.id DESC LIMIT 100`).bind(String(id)).all();
-    t.history = results;
-  }
+  if (canEdit(me)) t.history = await historyOf(env, 'entraînement', id);
   return json(t);
 }
 
@@ -398,8 +394,7 @@ async function getTraining({ env, me, params: [id] }) {
 async function validLeads(env, ids) {
   ids = [...new Set(Array.isArray(ids) ? ids.map(String) : [])].slice(0, 10);
   if (!ids.length) return [];
-  const { results } = await env.DB.prepare(
-    `SELECT id, name FROM users WHERE role IN ('referent', 'admin') AND id IN (${ids.map(() => '?').join(',')}) ORDER BY name COLLATE NOCASE`).bind(...ids).all();
+  const results = await all(env, `SELECT id, name FROM users WHERE role IN ('referent', 'admin') AND id IN (${ids.map(() => '?').join(',')}) ORDER BY name COLLATE NOCASE`, ...ids);
   if (results.length !== ids.length) throw new Invalid('Un des référents choisis n’est pas référent.');
   return results;
 }
@@ -410,32 +405,37 @@ async function checkExercises(env, program, previous = []) {
   const kept = new Set(previous.map(p => p.exercise_id));
   const ids = [...new Set(program.map(p => p.exercise_id).filter(id => id && !kept.has(id)))];
   if (!ids.length) return;
-  const { results } = await env.DB.prepare(
-    `SELECT id FROM exercises WHERE status = 'validated' AND id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+  const results = await all(env, `SELECT id FROM exercises WHERE status = 'validated' AND id IN (${ids.map(() => '?').join(',')})`, ...ids);
   if (results.length !== ids.length) throw new Invalid('Un exercice lié n’existe pas ou n’est pas validé.');
 }
-const programStmt = (env, trainingSql, p, i, id) =>
-  env.DB.prepare(`INSERT INTO program_items (training_id, position, minutes, label, note, exercise_id) VALUES (${trainingSql}, ?, ?, ?, ?, ?)`)
-    .bind(...(id === undefined ? [] : [id]), i, p.minutes, p.label, p.note, p.exercise_id);
+// Référents et programme d'une séance ; id null : celle que le même batch vient d'insérer.
+const TRAINING_ID = 'coalesce(?, (SELECT max(id) FROM trainings))';
+const leadStmts = (env, leads, id = null) => leads.map(l =>
+  env.DB.prepare(`INSERT INTO training_leads (training_id, user_id) VALUES (${TRAINING_ID}, ?)`).bind(id, l.id));
+const programStmts = (env, program, id = null) => program.map((p, i) =>
+  env.DB.prepare(`INSERT INTO program_items (training_id, position, minutes, label, note, exercise_id) VALUES (${TRAINING_ID}, ?, ?, ?, ?, ?)`)
+    .bind(id, i, p.minutes, p.label, p.note, p.exercise_id));
 
-function insertTrainingStmts(env, me, t, program, leads, seriesSql = null) {
-  const st = [
-    env.DB.prepare(`INSERT INTO trainings (title, theme, date, start_time, end_time, place, level, gear, larp_id, lat, lon, series_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${seriesSql || 'NULL'}) RETURNING id`)
-      .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.larp_id, t.lat, t.lon),
-    ...leads.map(l => env.DB.prepare(`INSERT INTO training_leads (training_id, user_id) VALUES (${NEW_ID}, ?)`).bind(l.id)),
-    ...program.map((p, i) => programStmt(env, NEW_ID, p, i)),
-    auditStmt(env, me.id, 'entraînement', NEW_ID, 'création', null, `${t.title} · ${t.date} ${t.start_time}–${t.end_time}${seriesSql ? ' (série)' : ''}`),
-  ];
-  return st;
+// Saisie du formulaire, nettoyée et vérifiée. previous : programme déjà enregistré.
+async function readTraining(env, body, previous) {
+  const t = cleanTraining(body), program = cleanProgram(body.program), leads = await validLeads(env, body.leads);
+  await checkExercises(env, program, previous);
+  await checkLarp(env, t.larp_id);
+  return { t, program, leads };
 }
+
+const insertTrainingStmts = (env, me, t, program, leads, seriesSql = null) => [
+  env.DB.prepare(`INSERT INTO trainings (title, theme, date, start_time, end_time, place, level, gear, larp_id, lat, lon, series_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${seriesSql || 'NULL'}) RETURNING id`)
+    .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.larp_id, t.lat, t.lon),
+  ...leadStmts(env, leads),
+  ...programStmts(env, program),
+  auditNew(env, me.id, 'entraînement', 'trainings', `${t.title} · ${t.date} ${t.start_time}–${t.end_time}${seriesSql ? ' (série)' : ''}`),
+];
 
 async function createTraining({ env, me, body, url, bg }) {
   requireEdit(me);
-  const t = cleanTraining(body), program = cleanProgram(body.program), leads = await validLeads(env, body.leads);
-  await checkExercises(env, program);
-  await checkLarp(env, t.larp_id);
-  // Le batch D1 est une transaction : max(id) y désigne l'entraînement inséré juste avant.
+  const { t, program, leads } = await readTraining(env, body);
   // L'id vient de RETURNING : un max(id) relu après le batch pourrait être celui d'une création simultanée.
   const [{ results: [{ id }] }] = await env.DB.batch(insertTrainingStmts(env, me, t, program, leads));
   bg(publishPending(env, url.origin));
@@ -447,10 +447,7 @@ async function createSeries({ env, me, body, url, bg }) {
   requireEdit(me);
   const dates = seriesDates(String(body.from || ''), String(body.to || ''), Number(body.weekday));
   if (!dates.length) throw new Invalid('Aucune séance dans cette période.');
-  const base = cleanTraining({ ...body, date: dates[0] });
-  const program = cleanProgram(body.program), leads = await validLeads(env, body.leads);
-  await checkExercises(env, program);
-  await checkLarp(env, base.larp_id);
+  const { t: base, program, leads } = await readTraining(env, { ...body, date: dates[0] });
   const st = [env.DB.prepare('INSERT INTO training_series (weekday, start_date, end_date, created_by) VALUES (?, ?, ?, ?)')
     .bind(Number(body.weekday), body.from, body.to, me.id)];
   for (const date of dates) st.push(...insertTrainingStmts(env, me, { ...base, date }, program, leads, '(SELECT max(id) FROM training_series)'));
@@ -465,26 +462,24 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
   const old = await loadTraining(env, id);
   if (!old) return fail(404, 'Entraînement introuvable.');
   const unlock = await checkLock(env, 'training', id, body.lock_token);
-  const t = { ...cleanTraining(body), cancelled: body.cancelled ? 1 : 0 };
-  const program = cleanProgram(body.program), leads = await validLeads(env, body.leads);
-  await checkExercises(env, program, old.program);
-  await checkLarp(env, t.larp_id);
+  const { t, program, leads } = await readTraining(env, body, old.program);
+  t.cancelled = body.cancelled ? 1 : 0;
 
   const st = [], log = (field, before, after) => st.push(auditStmt(env, me.id, 'entraînement', id, field, before, after));
   const shown = async (f, v) => f === 'cancelled' ? (v ? 'oui' : 'non')
-    : f === 'larp_id' ? (v ? (await env.DB.prepare('SELECT name FROM larps WHERE id = ?').bind(v).first())?.name : null) : v;
+    : f === 'larp_id' ? (v ? await larpName(env, v) : null) : v;
   for (const [f, b, a] of diff(old, t, FIELDS)) log(LABEL[f], await shown(f, b), await shown(f, a));
   const oldLeads = names(old.leads), newLeads = names(leads);
   if (oldLeads !== newLeads) {
     log('référents', oldLeads, newLeads);
     st.push(env.DB.prepare('DELETE FROM training_leads WHERE training_id = ?').bind(id),
-      ...leads.map(l => env.DB.prepare('INSERT INTO training_leads (training_id, user_id) VALUES (?, ?)').bind(id, l.id)));
+      ...leadStmts(env, leads, id));
   }
   const oldProg = programText(old.program), newProg = programText(program);
   if (oldProg !== newProg) {
     log('programme', oldProg, newProg);
     st.push(env.DB.prepare('DELETE FROM program_items WHERE training_id = ?').bind(id),
-      ...program.map((p, i) => programStmt(env, '?', p, i, id)));
+      ...programStmts(env, program, id));
   }
   // Les coordonnées suivent le lieu : pas d'entrée de journal à part.
   if (st.length || old.lat !== t.lat || old.lon !== t.lon) {
@@ -502,13 +497,13 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
 // Suppression définitive, réservée aux séances annulées. Le journal garde la trace (titre et date).
 async function deleteTraining({ env, me, params: [id], bg }) {
   requireEdit(me);
-  const t = await env.DB.prepare('SELECT title, date, start_time, cancelled, discord_message_id, discord_channel_id FROM trainings WHERE id = ?').bind(id).first();
+  const t = await one(env, 'SELECT title, date, start_time, cancelled, discord_message_id, discord_channel_id FROM trainings WHERE id = ?', id);
   if (!t) return fail(404, 'Entraînement introuvable.');
   if (!t.cancelled) throw new Invalid('Annule la séance avant de la supprimer.');
-  await checkFree(env, me, 'training', id);
+  const unlock = await checkFree(env, me, 'training', id);
   await env.DB.batch([
     ...['registrations', 'training_leads', 'program_items', 'feedback'].map(tb => env.DB.prepare(`DELETE FROM ${tb} WHERE training_id = ?`).bind(id)),
-    env.DB.prepare("DELETE FROM edit_locks WHERE object_type = 'training' AND object_id = ?").bind(Number(id)),
+    unlock,
     env.DB.prepare('DELETE FROM trainings WHERE id = ?').bind(id),
     auditStmt(env, me.id, 'entraînement', id, 'suppression', `${t.title} · ${t.date} ${t.start_time}`, null),
   ]);
@@ -524,8 +519,7 @@ async function deleteTraining({ env, me, params: [id], bg }) {
 // Au plus `limit` séances par appel (limite de sous-requêtes Cloudflare) ; le reste part au prochain appel.
 async function syncCalendar(env, origin, limit = 15) {
   if (!gcalReady(env)) return 0;
-  const { results } = await env.DB.prepare('SELECT id, gcal_dirty FROM trainings WHERE gcal_dirty > 0 ORDER BY date < ?, date LIMIT ?')
-    .bind(parisDate(), limit).all();
+  const results = await all(env, 'SELECT id, gcal_dirty FROM trainings WHERE gcal_dirty > 0 ORDER BY date < ?, date LIMIT ?', parisDate(), limit);
   for (const { id, gcal_dirty } of results) {
     await pushEvent(env, await loadTraining(env, id), origin);
     await env.DB.prepare('UPDATE trainings SET gcal_dirty = 0 WHERE id = ? AND gcal_dirty = ?').bind(id, gcal_dirty).run();
@@ -533,7 +527,7 @@ async function syncCalendar(env, origin, limit = 15) {
   return results.length;
 }
 const bgCal = (bg, env, origin) => gcalReady(env) && bg(syncCalendar(env, origin));
-const calPending = async env => (await env.DB.prepare('SELECT count(*) AS n FROM trainings WHERE gcal_dirty > 0').first()).n;
+const calPending = async env => (await one(env, 'SELECT count(*) AS n FROM trainings WHERE gcal_dirty > 0')).n;
 
 async function getCalendar({ env, me }) {
   requireAdmin(me);
@@ -555,10 +549,10 @@ const isOpen = t => !t.cancelled && t.date >= parisDate();
 
 // Inscrit ou désinscrit un membre, avec trace dans le journal. Renvoie un message d'erreur, ou null.
 async function setRegistration(env, user, id, going) {
-  const t = await env.DB.prepare('SELECT id, title, date, cancelled FROM trainings WHERE id = ?').bind(id).first();
+  const t = await one(env, 'SELECT id, title, date, cancelled FROM trainings WHERE id = ?', id);
   if (!t) return 'Entraînement introuvable.';
   if (!isOpen(t)) return t.cancelled ? 'Cette séance est annulée.' : 'Cette séance est passée.';
-  const was = await env.DB.prepare('SELECT 1 FROM registrations WHERE training_id = ? AND user_id = ?').bind(id, user.id).first();
+  const was = await one(env, 'SELECT 1 FROM registrations WHERE training_id = ? AND user_id = ?', id, user.id);
   if (!!was === going) return null;
   await env.DB.batch([
     going ? env.DB.prepare('INSERT INTO registrations (training_id, user_id) VALUES (?, ?)').bind(id, user.id)
@@ -569,7 +563,7 @@ async function setRegistration(env, user, id, going) {
 }
 
 async function register({ env, me, body, params: [id], url, bg }) {
-  const error = await setRegistration(env, me, Number(id), !!body?.going);
+  const error = await setRegistration(env, me, Number(id), !!body.going);
   if (error) throw new Invalid(error);
   bg(syncTraining(env, url.origin, id));
   return json(await loadTraining(env, id));
@@ -580,17 +574,8 @@ async function register({ env, me, body, params: [id], url, bg }) {
 // Renvoie null si le bot n'est pas configuré.
 async function announceChannel(env) {
   if (!env.DISCORD_BOT_TOKEN) return null;
-  const s = await env.DB.prepare("SELECT value FROM settings WHERE key = 'discord_channel'").first();
+  const s = await one(env, "SELECT value FROM settings WHERE key = 'discord_channel'");
   return s?.value || env.DISCORD_CHANNEL_ID || null;
-}
-
-async function discordApi(env, path, method = 'GET', body) {
-  const r = await fetch('https://discord.com/api/v10' + path, {
-    method, headers: { authorization: 'Bot ' + env.DISCORD_BOT_TOKEN, 'content-type': 'application/json' },
-    body: body && JSON.stringify(body),
-  });
-  if (!r.ok) throw new Error(`Discord ${method} ${path} : ${r.status} ${await r.text()}`);
-  return r.status === 204 ? null : r.json();
 }
 
 // Met à jour le message Discord d'un entraînement, ou le publie s'il entre dans la fenêtre de 7 jours.
@@ -610,9 +595,7 @@ async function syncTraining(env, origin, id) {
 // Publie les entraînements des 7 prochains jours pas encore annoncés (pas de rafale pour une série entière).
 async function publishPending(env, origin) {
   if (!await announceChannel(env)) return 0;
-  const { results } = await env.DB.prepare(
-    `SELECT id FROM trainings WHERE discord_message_id IS NULL AND cancelled = 0 AND date BETWEEN ? AND ? ORDER BY date, start_time`)
-    .bind(parisDate(), parisDate(7)).all();
+  const results = await all(env, `SELECT id FROM trainings WHERE discord_message_id IS NULL AND cancelled = 0 AND date BETWEEN ? AND ? ORDER BY date, start_time`, parisDate(), parisDate(7));
   // Une annonce en échec (Discord en panne) ne bloque ni les suivantes ni le reste du cron : reprise au prochain passage.
   let published = 0;
   for (const { id } of results) {
@@ -623,6 +606,14 @@ async function publishPending(env, origin) {
 }
 
 const discordIds = users => users.map(u => u.id).filter(id => /^\d{17,20}$/.test(id));
+
+// Même MP à plusieurs membres, mis en file : le Worker planifié (cron/) les envoie et relance les échecs.
+// Renvoie le nombre de MP en file.
+async function queueDMs(env, users, msg, what) {
+  const messages = discordIds(users).map(to => ({ body: { to, msg, what } }));
+  for (let i = 0; i < messages.length; i += 100) await env.DM_QUEUE.sendBatch(messages.slice(i, i + 100));   // 100 : maximum par envoi
+  return messages.length;
+}
 
 // Salons texte et annonces du serveur, rangés comme dans Discord (catégorie, puis position).
 async function guildTextChannels(env) {
@@ -648,7 +639,7 @@ async function getDiscordChannel({ env, me }) {
 async function setDiscordChannel({ env, me, body }) {
   requireAdmin(me);
   const channels = await guildTextChannels(env);
-  const c = channels.find(c => c.id === body?.channel);
+  const c = channels.find(c => c.id === body.channel);
   if (!c) throw new Invalid('Salon introuvable sur le serveur.');
   const before = await announceChannel(env);
   if (before !== c.id) await env.DB.batch([
@@ -669,23 +660,16 @@ async function notifyCancel(env, t) {
   });
 }
 
-// Rappel en message privé, la veille, à chaque inscrit. Un membre aux MP fermés est simplement ignoré.
+// Rappel en message privé, la veille, à chaque inscrit.
 async function sendReminders(env, origin) {
   if (!env.DISCORD_BOT_TOKEN) return 0;
-  const { results } = await env.DB.prepare(
-    'SELECT id FROM trainings WHERE date = ? AND cancelled = 0 AND reminded_at IS NULL').bind(parisDate(1)).all();
+  const results = await all(env, 'SELECT id FROM trainings WHERE date = ? AND cancelled = 0 AND reminded_at IS NULL', parisDate(1));
   let sent = 0;
   for (const { id } of results) {
     const t = await loadTraining(env, id);
-    for (const uid of discordIds(t.registrants)) {
-      try {
-        const dm = await discordApi(env, '/users/@me/channels', 'POST', { recipient_id: uid });
-        await discordApi(env, `/channels/${dm.id}/messages`, 'POST', {
-          content: `Rappel : **${t.title}** demain, ${frDate(t.date)}, ${t.start_time} – ${t.end_time}${t.place ? `, ${t.place}` : ''}.\n${origin}/#entrainement-${t.id}`,
-        });
-        sent++;
-      } catch (e) { console.error('rappel', uid, e.message); }
-    }
+    sent += await queueDMs(env, t.registrants, {
+      content: `Rappel : **${t.title}** demain, ${frDate(t.date)}, ${t.start_time} – ${t.end_time}${t.place ? `, ${t.place}` : ''}.\n${trainingUrl(origin, t.id)}`,
+    }, 'rappel');
     await env.DB.prepare("UPDATE trainings SET reminded_at = datetime('now') WHERE id = ?").bind(id).run();
   }
   return sent;
@@ -695,8 +679,10 @@ async function sendReminders(env, origin) {
 const cronAllowed = (request, env) => env.CRON_SECRET && sameString(request.headers.get('x-cron-secret') || '', env.CRON_SECRET);
 async function cron(request, env, origin) {
   if (!cronAllowed(request, env)) return fail(403, 'Refusé.');
-  return json({ published: await publishPending(env, origin), reminders: await sendReminders(env, origin), digests: await sendDigests(env, origin),
-    calendar: await syncCalendar(env, origin).catch(e => (console.error('gcal', e), -1)) });
+  // Une étape en échec (-1) n'arrête pas les suivantes.
+  const step = (name, p) => p.catch(e => (console.error(name, e), -1));
+  return json({ published: await publishPending(env, origin), reminders: await step('rappel', sendReminders(env, origin)),
+    digests: await step('récap', sendDigests(env, origin)), calendar: await step('gcal', syncCalendar(env, origin)) });
 }
 
 // Clics sur les boutons du bot. Discord signe chaque requête (Ed25519).
@@ -714,36 +700,34 @@ async function interaction(request, env, origin, bg) {
   if (i.guild_id !== env.DISCORD_GUILD_ID || !i.member?.user) return reply('Réservé aux membres du serveur de l’association.');
   const user = i.member.user;
   await upsertUser(env, user);
-  const me = await env.DB.prepare('SELECT id, name FROM users WHERE id = ?').bind(user.id).first();
+  const me = await one(env, 'SELECT id, name FROM users WHERE id = ?', user.id);
   const id = Number(m[2]), going = m[1] === 'join';
   const error = await setRegistration(env, me, id, going);
   if (error) return reply(error);
   bg(syncTraining(env, origin, id));
-  const t = await env.DB.prepare('SELECT title, date FROM trainings WHERE id = ?').bind(id).first();
+  const t = await one(env, 'SELECT title, date FROM trainings WHERE id = ?', id);
   return reply(going ? `C’est noté : tu es inscrit à **${t.title}** (${frDate(t.date)}).` : `C’est noté : tu n’es plus inscrit à **${t.title}**.`);
 }
 
 // ---------- avis sur un entraînement ----------
 // Un fil par (séance, membre) : le membre et les référents y écrivent ; seuls eux le voient.
 async function trainingFeedback(env, me, id) {
-  return (await env.DB.prepare(
-    `SELECT f.id, f.member_id, m.name AS member, f.author_id, a.name AS author, f.text, f.created_at, f.edited_at
+  return await all(env, `SELECT f.id, f.member_id, m.name AS member, f.author_id, a.name AS author, f.text, f.created_at, f.edited_at
      FROM feedback f JOIN users m ON m.id = f.member_id JOIN users a ON a.id = f.author_id
-     WHERE f.training_id = ?1 AND (?2 OR f.member_id = ?3) ORDER BY m.name COLLATE NOCASE, f.member_id, f.id`)
-    .bind(Number(id), canEdit(me) ? 1 : 0, me.id).all()).results;
+     WHERE f.training_id = ?1 AND (?2 OR f.member_id = ?3) ORDER BY m.name COLLATE NOCASE, f.member_id, f.id`, Number(id), canEdit(me) ? 1 : 0, me.id);
 }
 
 // Peut-on écrire dans le fil de memberId ? Renvoie la séance et l'état du fil, ou un message d'erreur.
 async function feedbackAccess(env, me, id, memberId) {
-  const t = await env.DB.prepare('SELECT id, title, date, cancelled FROM trainings WHERE id = ?').bind(id).first();
+  const t = await one(env, 'SELECT id, title, date, cancelled FROM trainings WHERE id = ?', id);
   if (!t) return { error: 'Entraînement introuvable.' };
   const own = memberId === me.id;
   if (!own && !canEdit(me)) return { error: 'Ce fil ne te concerne pas.' };
-  const started = !!await env.DB.prepare('SELECT 1 FROM feedback WHERE training_id = ? AND member_id = ?').bind(id, memberId).first();
+  const started = !!await one(env, 'SELECT 1 FROM feedback WHERE training_id = ? AND member_id = ?', id, memberId);
   if (started) return { t, own, started };
   if (!own) return { error: 'Ce membre n’a pas donné d’avis.' };
   if (t.cancelled) return { error: 'Cette séance est annulée.' };
-  if (!await env.DB.prepare('SELECT 1 FROM registrations WHERE training_id = ? AND user_id = ?').bind(id, me.id).first())
+  if (!await one(env, 'SELECT 1 FROM registrations WHERE training_id = ? AND user_id = ?', id, me.id))
     return { error: 'Seuls les inscrits donnent leur avis sur une séance.' };
   if (!feedbackOpen(t.date)) return { error: t.date > parisDate() ? 'La séance n’a pas encore eu lieu.' : `Les avis se donnent jusqu’à ${FEEDBACK_DAYS} jours après la séance.` };
   return { t, own, started };
@@ -760,30 +744,29 @@ async function addFeedback(env, me, id, memberId, raw, origin, bg) {
   await env.DB.batch([
     env.DB.prepare('INSERT INTO feedback (training_id, member_id, author_id, text) VALUES (?, ?, ?, ?)').bind(id, memberId, me.id, text),
     auditStmt(env, me.id, 'avis', id, own ? (started ? 'avis complété' : 'avis') : 'réponse à un avis', null, text),
-    own ? env.DB.prepare(`INSERT INTO notifications (user_id, text, link) SELECT id, ?, ? FROM users WHERE role IN ('referent', 'admin') AND id <> ?`)
-        .bind(`${me.name} a ${started ? 'complété son' : 'donné son'} avis sur ${label}`, link, me.id)
+    own ? notifyEditors(env, me, `${me.name} a ${started ? 'complété son' : 'donné son'} avis sur ${label}`, link)
       : env.DB.prepare(`INSERT INTO notifications (user_id, text, link, sent_at) VALUES (?, ?, ?, ${dm ? "datetime('now')" : 'NULL'})`)
         .bind(memberId, `${me.name} a répondu à ton avis sur ${label}`, link),
   ]);
-  if (dm) bg(discordApi(env, '/users/@me/channels', 'POST', { recipient_id: memberId }).then(c => discordApi(env, `/channels/${c.id}/messages`, 'POST', {
-    content: `**${me.name}** a répondu à ton avis sur **${t.title}** (${frDate(t.date)}) :\n> ${(text.length > 1500 ? text.slice(0, 1500) + '…' : text).replace(/\n/g, '\n> ')}\n${origin}/#${link}`,
+  if (dm) bg(sendDM(env, memberId, {
+    content: `**${me.name}** a répondu à ton avis sur **${t.title}** (${frDate(t.date)}) :\n> ${(text.length > 1500 ? text.slice(0, 1500) + '…' : text).replace(/\n/g, '\n> ')}\n${trainingUrl(origin, id)}`,
     components: [{ type: 1, components: [{ type: 2, style: 1, label: 'Répondre', custom_id: `fb:${id}` }] }],
     allowed_mentions: { parse: [] },
-  })));
+  }));
   return null;
 }
 
 async function postFeedback({ env, me, body, params: [id], url, bg }) {
-  const error = await addFeedback(env, me, Number(id), String(body?.member || me.id), body?.text, url.origin, bg);
+  const error = await addFeedback(env, me, Number(id), String(body.member || me.id), body.text, url.origin, bg);
   if (error) throw new Invalid(error);
   return json(await trainingFeedback(env, me, id));
 }
 
 // Chacun modifie ses propres messages, sur le site seulement.
 async function editFeedback({ env, me, body, params: [id] }) {
-  const f = await env.DB.prepare('SELECT training_id, author_id, text FROM feedback WHERE id = ?').bind(id).first();
+  const f = await one(env, 'SELECT training_id, author_id, text FROM feedback WHERE id = ?', id);
   if (!f || f.author_id !== me.id) throw new Denied('Tu ne peux modifier que tes propres messages.');
-  const text = cleanFeedback(body?.text);
+  const text = cleanFeedback(body.text);
   if (text !== f.text) await env.DB.batch([
     env.DB.prepare("UPDATE feedback SET text = ?, edited_at = datetime('now') WHERE id = ?").bind(text, id),
     auditStmt(env, me.id, 'avis', f.training_id, 'message modifié', f.text, text),
@@ -793,8 +776,8 @@ async function editFeedback({ env, me, body, params: [id] }) {
 
 async function setFeedbackDm({ env, me, body, params: [id] }) {
   if (id !== me.id) throw new Denied('Ce réglage est personnel.');
-  const on = body?.on ? 1 : 0;
-  const { feedback_dm } = await env.DB.prepare('SELECT feedback_dm FROM users WHERE id = ?').bind(id).first();
+  const on = body.on ? 1 : 0;
+  const { feedback_dm } = await one(env, 'SELECT feedback_dm FROM users WHERE id = ?', id);
   if (feedback_dm !== on) await env.DB.batch([
     env.DB.prepare('UPDATE users SET feedback_dm = ? WHERE id = ?').bind(on, id),
     auditStmt(env, me.id, 'profil', id, 'demandes d’avis par Discord', feedback_dm ? 'oui' : 'non', on ? 'oui' : 'non'),
@@ -805,7 +788,7 @@ async function setFeedbackDm({ env, me, body, params: [id] }) {
 // Bouton « Donner mon avis » / « Répondre » (MP du bot) : ouvre le formulaire ; envoi du formulaire : message ajouté au fil.
 async function feedbackInteraction(env, i, id, reply, origin, bg) {
   const uid = (i.member?.user || i.user)?.id;
-  const me = uid && await env.DB.prepare('SELECT id, name, role FROM users WHERE id = ?').bind(uid).first();
+  const me = uid && await one(env, 'SELECT id, name, role FROM users WHERE id = ?', uid);
   if (!me) return reply('Connecte-toi d’abord une fois au site de l’association.');
   if (i.type === 3) {
     const { t, started, error } = await feedbackAccess(env, me, id, me.id);
@@ -822,20 +805,12 @@ async function feedbackInteraction(env, i, id, reply, origin, bg) {
 async function cronFeedback(request, env, origin) {
   if (!cronAllowed(request, env)) return fail(403, 'Refusé.');
   if (!env.DISCORD_BOT_TOKEN || !feedbackTime()) return json({ feedback: 0 });
-  const { results } = await env.DB.prepare(
-    'SELECT id, title, date FROM trainings WHERE date = ? AND cancelled = 0 AND feedback_asked_at IS NULL').bind(parisDate()).all();
+  const results = await all(env, 'SELECT id, title, date FROM trainings WHERE date = ? AND cancelled = 0 AND feedback_asked_at IS NULL', parisDate());
   let sent = 0;
   for (const t of results) {
-    const { results: users } = await env.DB.prepare(
-      `SELECT u.id FROM registrations r JOIN users u ON u.id = r.user_id
-       WHERE r.training_id = ?1 AND u.feedback_dm = 1 AND u.id NOT IN (SELECT user_id FROM training_leads WHERE training_id = ?1)`).bind(t.id).all();
-    for (const uid of discordIds(users)) {
-      try {
-        const dm = await discordApi(env, '/users/@me/channels', 'POST', { recipient_id: uid });
-        await discordApi(env, `/channels/${dm.id}/messages`, 'POST', feedbackRequest(t, origin));
-        sent++;
-      } catch (e) { console.error('avis', uid, e.message); }
-    }
+    const users = await all(env, `SELECT u.id FROM registrations r JOIN users u ON u.id = r.user_id
+       WHERE r.training_id = ?1 AND u.feedback_dm = 1 AND u.id NOT IN (SELECT user_id FROM training_leads WHERE training_id = ?1)`, t.id);
+    sent += await queueDMs(env, users, feedbackRequest(t, origin), 'avis');
     await env.DB.prepare("UPDATE trainings SET feedback_asked_at = datetime('now') WHERE id = ?").bind(t.id).run();
   }
   return json({ feedback: sent });
@@ -859,9 +834,9 @@ async function uploadImage(request, env, me) {
 }
 
 async function getImage({ env, params: [id] }) {
-  const img = await env.DB.prepare('SELECT mime FROM images WHERE id = ?').bind(id).first();
+  const img = await one(env, 'SELECT mime FROM images WHERE id = ?', id);
   if (!img) return fail(404, 'Image introuvable.');
-  const { results } = await env.DB.prepare('SELECT data FROM image_chunks WHERE image_id = ? ORDER BY n').bind(id).all();
+  const results = await all(env, 'SELECT data FROM image_chunks WHERE image_id = ? ORDER BY n', id);
   return new Response(new Blob(results.map(r => new Uint8Array(r.data)), { type: img.mime }), {
     headers: { 'content-type': img.mime, 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' },
   });
@@ -874,46 +849,37 @@ const KIND_LABEL = { exercise: 'un exercice', game: 'un jeu', reference: 'une r�
 const STATUS_LABEL = { proposed: 'proposé', validated: 'validé', rejected: 'refusé' };
 
 async function listExercises({ env, me }) {
-  const { results } = await env.DB.prepare(
-    `SELECT e.id, e.kind, e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, e.status, e.author_id, u.name AS author,
+  return json(await all(env, `SELECT e.id, e.kind, e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, e.status, e.author_id, u.name AS author,
        (SELECT group_concat(DISTINCT type) FROM exercise_blocks b WHERE b.exercise_id = e.id) AS kinds
      FROM exercises e JOIN users u ON u.id = e.author_id
      WHERE e.status = 'validated' OR ?1 OR e.author_id = ?2
-     ORDER BY e.title COLLATE NOCASE`).bind(canEdit(me) ? 1 : 0, me.id).all();
-  return json(results);
+     ORDER BY e.title COLLATE NOCASE`, canEdit(me) ? 1 : 0, me.id));
 }
 
 async function loadExercise(env, id) {
-  const e = await env.DB.prepare('SELECT e.*, u.name AS author FROM exercises e JOIN users u ON u.id = e.author_id WHERE e.id = ?').bind(id).first();
+  const e = await one(env, 'SELECT e.*, u.name AS author FROM exercises e JOIN users u ON u.id = e.author_id WHERE e.id = ?', id);
   if (!e) return null;
-  e.blocks = (await env.DB.prepare('SELECT type, content FROM exercise_blocks WHERE exercise_id = ? ORDER BY position').bind(id).all()).results;
+  e.blocks = await all(env, 'SELECT type, content FROM exercise_blocks WHERE exercise_id = ? ORDER BY position', id);
   return e;
 }
 const canSee = (me, e) => e.status === 'validated' || canEdit(me) || e.author_id === me.id;
 // L'auteur garde la main sur sa proposition tant qu'elle n'est pas validée (refusée : il la corrige et la renvoie).
 const canModify = (me, e) => canEdit(me) || (e.author_id === me.id && e.status !== 'validated');
-// Notification aux référents et admins d'une fiche à valider (idSql : id ou NEW_EX dans le batch de création).
-const notifyReviewers = (env, me, text, idSql, id) => env.DB.prepare(
-  `INSERT INTO notifications (user_id, text, link) SELECT id, ?, 'exercice-' || ${idSql} FROM users WHERE role IN ('referent', 'admin') AND id <> ?`)
-  .bind(text, ...(id === undefined ? [] : [id]), me.id);
 
 async function getExercise({ env, me, params: [id] }) {
   const e = await loadExercise(env, id);
   if (!e || !canSee(me, e)) return fail(404, 'Exercice introuvable.');
-  e.used_in = (await env.DB.prepare(
-    `SELECT DISTINCT t.id, t.title, t.date FROM program_items p JOIN trainings t ON t.id = p.training_id
-     WHERE p.exercise_id = ? ORDER BY t.date DESC LIMIT 30`).bind(id).all()).results;
-  if (canEdit(me)) e.history = (await env.DB.prepare(
-    `SELECT a.at, a.field, a.before, a.after, a.comment, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
-     WHERE a.object_type = 'exercice' AND a.object_id = ? ORDER BY a.id DESC LIMIT 100`).bind(String(id)).all()).results;
+  e.used_in = await all(env, `SELECT DISTINCT t.id, t.title, t.date FROM program_items p JOIN trainings t ON t.id = p.training_id
+     WHERE p.exercise_id = ? ORDER BY t.date DESC LIMIT 30`, id);
+  if (canEdit(me)) e.history = await historyOf(env, 'exercice', id);
   e.can_modify = canModify(me, e);
   return json(e);
 }
 
-const blockStmts = (env, idSql, blocks, id) => blocks.map((b, i) =>
-  env.DB.prepare(`INSERT INTO exercise_blocks (exercise_id, position, type, content) VALUES (${idSql}, ?, ?, ?)`)
-    .bind(...(id === undefined ? [] : [id]), i, b.type, b.content));
-const NEW_EX = '(SELECT max(id) FROM exercises)';
+// id null : l'exercice que le même batch vient d'insérer.
+const blockStmts = (env, blocks, id = null) => blocks.map((b, i) =>
+  env.DB.prepare('INSERT INTO exercise_blocks (exercise_id, position, type, content) VALUES (coalesce(?, (SELECT max(id) FROM exercises)), ?, ?, ?)')
+    .bind(id, i, b.type, b.content));
 // Un exercice supprimé ne rend jamais son id (historique, liens) : on part au-delà de tout id paru dans le journal.
 const NEXT_EX = `(SELECT max(coalesce((SELECT max(id) FROM exercises), 0),
   coalesce((SELECT max(CAST(object_id AS INTEGER)) FROM audit_log WHERE object_type = 'exercice'), 0)) + 1)`;
@@ -924,10 +890,9 @@ async function createExercise({ env, me, body }) {
   const [{ results: [{ id }] }] = await env.DB.batch([
     env.DB.prepare(`INSERT INTO exercises (id, kind, title, weapons, level, minutes, participants, tags, status, author_id) VALUES (${NEXT_EX}, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
       .bind(e.kind, e.title, e.weapons, e.level, e.minutes, e.participants, e.tags, status, me.id),
-    ...blockStmts(env, NEW_EX, blocks),
-    env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'exercice', ${NEW_EX}, 'création', NULL, ?)`)
-      .bind(me.id, `${e.title} (${STATUS_LABEL[status]})`),
-    ...(status === 'proposed' ? [notifyReviewers(env, me, `${me.name} propose ${KIND_LABEL[e.kind]} à valider : ${e.title}.`, NEW_EX)] : []),
+    ...blockStmts(env, blocks),
+    auditNew(env, me.id, 'exercice', 'exercises', `${e.title} (${STATUS_LABEL[status]})`),
+    ...(status === 'proposed' ? [notifyEditors(env, me, `${me.name} propose ${KIND_LABEL[e.kind]} à valider : ${e.title}.`, 'exercice-', 'exercises')] : []),
   ]);
   return json(await loadExercise(env, id), 201);
 }
@@ -943,13 +908,13 @@ async function updateExercise({ env, me, body, params: [id] }) {
   const oldB = blocksText(old.blocks), newB = blocksText(blocks);
   if (oldB !== newB || JSON.stringify(old.blocks) !== JSON.stringify(blocks)) {
     log('contenu', oldB, newB);
-    st.push(env.DB.prepare('DELETE FROM exercise_blocks WHERE exercise_id = ?').bind(id), ...blockStmts(env, '?', blocks, id));
+    st.push(env.DB.prepare('DELETE FROM exercise_blocks WHERE exercise_id = ?').bind(id), ...blockStmts(env, blocks, id));
   }
   // Proposition refusée corrigée par son auteur : elle repart en validation.
   if (st.length && old.status === 'rejected' && !canEdit(me)) {
     log('statut', STATUS_LABEL.rejected, STATUS_LABEL.proposed);
     st.push(env.DB.prepare("UPDATE exercises SET status = 'proposed' WHERE id = ?").bind(id),
-      notifyReviewers(env, me, `${me.name} a corrigé sa proposition refusée : ${e.title}.`, '?', Number(id)));
+      notifyEditors(env, me, `${me.name} a corrigé sa proposition refusée : ${e.title}.`, `exercice-${id}`));
   }
   if (st.length) {
     st.unshift(env.DB.prepare('UPDATE exercises SET kind = ?, title = ?, weapons = ?, level = ?, minutes = ?, participants = ?, tags = ? WHERE id = ?')
@@ -962,10 +927,10 @@ async function updateExercise({ env, me, body, params: [id] }) {
 // Refus : motif obligatoire, montré à l'auteur qui peut corriger et renvoyer. L'auteur est prévenu dans les deux cas.
 async function setExerciseStatus({ env, me, body, params: [id] }) {
   requireEdit(me);
-  if (!['validated', 'rejected'].includes(body?.status)) throw new Invalid('Statut inconnu.');
-  const comment = cleanComment(body?.comment);
+  if (!['validated', 'rejected'].includes(body.status)) throw new Invalid('Statut inconnu.');
+  const comment = cleanComment(body.comment);
   if (body.status === 'rejected' && !comment) throw new Invalid('Indique le motif du refus : l’auteur le verra pour corriger sa proposition.');
-  const old = await env.DB.prepare('SELECT status, title, author_id FROM exercises WHERE id = ?').bind(id).first();
+  const old = await one(env, 'SELECT status, title, author_id FROM exercises WHERE id = ?', id);
   if (!old) return fail(404, 'Exercice introuvable.');
   await checkFree(env, me, 'exercise', id);
   if (old.status !== body.status) await env.DB.batch([
@@ -980,14 +945,14 @@ async function setExerciseStatus({ env, me, body, params: [id] }) {
 // Suppression définitive : référent, ou auteur d'une proposition (mêmes droits que la modification).
 // Les programmes gardent le libellé, sans lien vers la fiche ; le journal garde la trace (titre).
 async function deleteExercise({ env, me, params: [id] }) {
-  const e = await env.DB.prepare('SELECT title, status, author_id FROM exercises WHERE id = ?').bind(id).first();
+  const e = await one(env, 'SELECT title, status, author_id FROM exercises WHERE id = ?', id);
   if (!e || !canSee(me, e)) return fail(404, 'Exercice introuvable.');
   if (!canModify(me, e)) throw new Denied('Seul un référent peut supprimer un exercice validé.');
-  await checkFree(env, me, 'exercise', id);
+  const unlock = await checkFree(env, me, 'exercise', id);
   await env.DB.batch([
     env.DB.prepare('UPDATE program_items SET exercise_id = NULL WHERE exercise_id = ?').bind(id),
     env.DB.prepare('DELETE FROM exercise_blocks WHERE exercise_id = ?').bind(id),
-    env.DB.prepare("DELETE FROM edit_locks WHERE object_type = 'exercise' AND object_id = ?").bind(Number(id)),
+    unlock,
     env.DB.prepare('DELETE FROM exercises WHERE id = ?').bind(id),
     auditStmt(env, me.id, 'exercice', id, 'suppression', e.title, null),
   ]);
@@ -997,7 +962,7 @@ async function deleteExercise({ env, me, params: [id] }) {
 // ---------- mots-clés ----------
 // Suggestions communes à tous : union des mots-clés déjà utilisés sur les GN et les exercices.
 async function listTags({ env }) {
-  const { results } = await env.DB.prepare("SELECT tags FROM larps WHERE tags != '' UNION ALL SELECT tags FROM exercises WHERE tags != ''").all();
+  const results = await all(env, "SELECT tags FROM larps WHERE tags != '' UNION ALL SELECT tags FROM exercises WHERE tags != ''");
   const seen = new Map();
   for (const t of results.flatMap(r => r.tags.split(', '))) if (!seen.has(t.toLowerCase())) seen.set(t.toLowerCase(), t);
   return json([...seen.values()].sort((a, b) => a.localeCompare(b, 'fr')));
@@ -1009,38 +974,36 @@ const LARP_LABEL = { name: 'nom', start_date: 'début', end_date: 'fin', place: 
 const LARP_STATUS_LABEL = { interested: 'intéressé', registered: 'inscrit auprès de l’orga', confirmed: 'confirmé' };
 
 async function checkLarp(env, id) {
-  if (id && !(await env.DB.prepare('SELECT 1 FROM larps WHERE id = ?').bind(id).first())) throw new Invalid('GN inconnu.');
+  if (id && !(await one(env, 'SELECT 1 FROM larps WHERE id = ?', id))) throw new Invalid('GN inconnu.');
 }
 
 async function listLarps({ env, me }) {
-  const { results } = await env.DB.prepare(
-    `SELECT l.id, l.name, l.start_date, l.end_date, l.place, l.tags,
+  return json(await all(env, `SELECT l.id, l.name, l.start_date, l.end_date, l.place, l.tags,
        (SELECT count(*) FROM larp_participants p WHERE p.larp_id = l.id) AS participants,
        (SELECT count(*) FROM larp_participants p WHERE p.larp_id = l.id AND p.status = 'confirmed') AS confirmed,
        (SELECT status FROM larp_participants p WHERE p.larp_id = l.id AND p.user_id = ?) AS my_status,
        (SELECT count(*) FROM trainings t WHERE t.larp_id = l.id AND t.cancelled = 0) AS trainings
-     FROM larps l ORDER BY l.start_date`).bind(me.id).all();
-  return json(results);
+     FROM larps l ORDER BY l.start_date`, me.id));
 }
 
 async function loadLarp(env, id) {
-  const l = await env.DB.prepare('SELECT * FROM larps WHERE id = ?').bind(id).first();
+  const l = await one(env, 'SELECT * FROM larps WHERE id = ?', id);
   if (!l) return null;
-  const all = sql => env.DB.prepare(sql).bind(id).all().then(r => r.results);
-  l.participants = await all(`SELECT u.id, u.name, u.avatar, u.level, p.status FROM larp_participants p JOIN users u ON u.id = p.user_id
+  const rows = sql => all(env, sql, id);
+  l.participants = await rows(`SELECT u.id, u.name, u.avatar, u.level, p.status FROM larp_participants p JOIN users u ON u.id = p.user_id
     WHERE p.larp_id = ? ORDER BY u.name COLLATE NOCASE`);
-  l.trainings = await all('SELECT id, title, date, start_time, end_time, cancelled FROM trainings WHERE larp_id = ? ORDER BY date, start_time');
-  l.carpools = await all(`SELECT c.id, c.from_city, c.seats, c.note, c.driver_id, u.name AS driver FROM carpools c JOIN users u ON u.id = c.driver_id
+  l.trainings = await rows('SELECT id, title, date, start_time, end_time, cancelled FROM trainings WHERE larp_id = ? ORDER BY date, start_time');
+  l.carpools = await rows(`SELECT c.id, c.from_city, c.seats, c.note, c.driver_id, u.name AS driver FROM carpools c JOIN users u ON u.id = c.driver_id
     WHERE c.larp_id = ? ORDER BY c.created_at`);
-  const passengers = await all(`SELECT cp.carpool_id, u.id, u.name FROM carpool_passengers cp JOIN carpools c ON c.id = cp.carpool_id
+  const passengers = await rows(`SELECT cp.carpool_id, u.id, u.name FROM carpool_passengers cp JOIN carpools c ON c.id = cp.carpool_id
     JOIN users u ON u.id = cp.user_id WHERE c.larp_id = ?`);
   for (const c of l.carpools) c.passengers = passengers.filter(p => p.carpool_id === c.id).map(({ carpool_id, ...p }) => p);
-  l.gear = await all(`SELECT g.id, g.kind, g.description, g.user_id, u.name FROM gear_offers g JOIN users u ON u.id = g.user_id
+  l.gear = await rows(`SELECT g.id, g.kind, g.description, g.user_id, u.name FROM gear_offers g JOIN users u ON u.id = g.user_id
     WHERE g.larp_id = ? ORDER BY g.created_at`);
-  l.groups = await all(`SELECT g.id, g.name, g.description, g.leader_id, g.leader_name, u.name AS leader, u.avatar AS leader_avatar,
+  l.groups = await rows(`SELECT g.id, g.name, g.description, g.leader_id, g.leader_name, u.name AS leader, u.avatar AS leader_avatar,
       EXISTS (SELECT 1 FROM larp_participants p WHERE p.larp_id = g.larp_id AND p.user_id = g.leader_id AND p.status = 'confirmed') AS leader_in
     FROM larp_groups g LEFT JOIN users u ON u.id = g.leader_id WHERE g.larp_id = ? ORDER BY g.name COLLATE NOCASE`);
-  const members = await all(`SELECT m.id AS entry_id, m.group_id, m.user_id AS id, coalesce(u.name, m.name) AS name, u.avatar, u.level
+  const members = await rows(`SELECT m.id AS entry_id, m.group_id, m.user_id AS id, coalesce(u.name, m.name) AS name, u.avatar, u.level
     FROM larp_group_members m LEFT JOIN users u ON u.id = m.user_id WHERE m.larp_id = ? ORDER BY coalesce(u.name, m.name) COLLATE NOCASE`);
   for (const g of l.groups) g.members = members.filter(m => m.group_id === g.id);
   return l;
@@ -1052,10 +1015,8 @@ async function getLarp({ env, me, params: [id] }) {
   l.my_status = l.participants.find(p => p.id === me.id)?.status || null;
   Object.assign(l, await groupRights(env, me, id));
   // Choix du chef de groupe parmi les membres du site.
-  if (l.manage) l.users = (await env.DB.prepare('SELECT id, name FROM users ORDER BY name COLLATE NOCASE').all()).results;
-  if (canEdit(me)) l.history = (await env.DB.prepare(
-    `SELECT a.at, a.field, a.before, a.after, u.name AS actor FROM audit_log a JOIN users u ON u.id = a.actor_id
-     WHERE a.object_type = 'gn' AND a.object_id = ? ORDER BY a.id DESC LIMIT 100`).bind(String(id)).all()).results;
+  if (l.manage) l.users = await all(env, 'SELECT id, name FROM users ORDER BY name COLLATE NOCASE');
+  if (canEdit(me)) l.history = await historyOf(env, 'gn', id);
   return json(l);
 }
 
@@ -1065,17 +1026,16 @@ async function createLarp({ env, me, body }) {
   const [{ results: [{ id }] }] = await env.DB.batch([
     env.DB.prepare('INSERT INTO larps (name, start_date, end_date, place, url, description, tags, lat, lon, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
       .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, l.tags, l.lat, l.lon, me.id),
-    env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'gn', (SELECT max(id) FROM larps), 'création', NULL, ?)`)
-      .bind(me.id, `${l.name} · ${l.start_date}`),
+    auditNew(env, me.id, 'gn', 'larps', `${l.name} · ${l.start_date}`),
     env.DB.prepare(`INSERT INTO notifications (user_id, text, link) SELECT id, ?, 'gn-' || (SELECT max(id) FROM larps) FROM users WHERE id <> ?`)
       .bind(`Nouveau GN : ${l.name}, ${frDate(l.start_date)}.`, me.id),
   ]);
   return json(await loadLarp(env, id), 201);
 }
 
-async function updateLarp({ env, me, body, params: [id] }) {
+async function updateLarp({ env, me, body, params: [id], url, bg }) {
   requireEdit(me);
-  const old = await env.DB.prepare('SELECT * FROM larps WHERE id = ?').bind(id).first();
+  const old = await one(env, 'SELECT * FROM larps WHERE id = ?', id);
   if (!old) return fail(404, 'GN introuvable.');
   const unlock = await checkLock(env, 'larp', id, body.lock_token);
   const l = cleanLarp(body);
@@ -1083,17 +1043,20 @@ async function updateLarp({ env, me, body, params: [id] }) {
     f === 'description' ? `${String(b).length} caractères` : b, f === 'description' ? `${a.length} caractères` : a));
   if (st.length || old.lat !== l.lat || old.lon !== l.lon) await env.DB.batch([
     env.DB.prepare('UPDATE larps SET name = ?, start_date = ?, end_date = ?, place = ?, url = ?, description = ?, tags = ?, lat = ?, lon = ? WHERE id = ?')
-      .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, l.tags, l.lat, l.lon, id), ...st, unlock]);
+      .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, l.tags, l.lat, l.lon, id), ...st, unlock,
+    // Le nom du GN figure dans les évènements Google de ses séances de préparation.
+    ...(old.name !== l.name ? [env.DB.prepare('UPDATE trainings SET gcal_dirty = gcal_dirty + 1 WHERE larp_id = ?').bind(id)] : [])]);
   else await unlock.run();
+  bgCal(bg, env, url.origin);
   return json(await loadLarp(env, id));
 }
 
 async function setParticipation({ env, me, body, params: [id] }) {
-  const status = body?.status || null;
+  const status = body.status || null;
   if (status && !LARP_STATUS.includes(status)) throw new Invalid('Statut inconnu.');
-  const larp = await env.DB.prepare('SELECT name, created_by FROM larps WHERE id = ?').bind(id).first();
+  const larp = await one(env, 'SELECT name, created_by FROM larps WHERE id = ?', id);
   if (!larp) throw new Invalid('GN inconnu.');
-  const old = (await env.DB.prepare('SELECT status FROM larp_participants WHERE larp_id = ? AND user_id = ?').bind(id, me.id).first())?.status || null;
+  const old = (await one(env, 'SELECT status FROM larp_participants WHERE larp_id = ? AND user_id = ?', id, me.id))?.status || null;
   // Groupes réservés aux confirmés : quitter « confirmé » fait sortir de son groupe (chef prévenu).
   const inGroup = status === 'confirmed';
   if (old !== status) await env.DB.batch([
@@ -1114,37 +1077,45 @@ async function setParticipation({ env, me, body, params: [id] }) {
 }
 
 // Covoiturage et matériel : chacun gère ses propres annonces ; un référent peut retirer n'importe laquelle.
+const carpoolText = c => `${c.from_city}, ${c.seats} place${c.seats > 1 ? 's' : ''}${c.note ? ` (${c.note})` : ''}`;
+const gearField = (kind, name) => `matériel ${kind === 'lend' ? 'prêté' : 'recherché'} par ${name}`;
+
 async function addCarpool({ env, me, body, params: [id] }) {
   await checkLarp(env, Number(id));
   const c = cleanCarpool(body);
-  await env.DB.prepare('INSERT INTO carpools (larp_id, driver_id, from_city, seats, note) VALUES (?, ?, ?, ?, ?)')
-    .bind(id, me.id, c.from_city, c.seats, c.note).run();
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO carpools (larp_id, driver_id, from_city, seats, note) VALUES (?, ?, ?, ?, ?)').bind(id, me.id, c.from_city, c.seats, c.note),
+    auditStmt(env, me.id, 'gn', id, `covoiturage de ${me.name}`, null, carpoolText(c)),
+  ]);
   return json(await loadLarp(env, id), 201);
 }
 
 async function deleteCarpool({ env, me, params: [cid] }) {
-  const c = await env.DB.prepare('SELECT larp_id, driver_id FROM carpools WHERE id = ?').bind(cid).first();
+  const c = await one(env, 'SELECT c.*, u.name AS driver FROM carpools c JOIN users u ON u.id = c.driver_id WHERE c.id = ?', cid);
   if (!c) return fail(404, 'Covoiturage introuvable.');
   if (c.driver_id !== me.id && !canEdit(me)) throw new Denied('Seul le conducteur peut retirer ce covoiturage.');
   await env.DB.batch([
     env.DB.prepare('DELETE FROM carpool_passengers WHERE carpool_id = ?').bind(cid),
     env.DB.prepare('DELETE FROM carpools WHERE id = ?').bind(cid),
+    auditStmt(env, me.id, 'gn', c.larp_id, `covoiturage de ${c.driver}`, carpoolText(c), null),
   ]);
   return json(await loadLarp(env, c.larp_id));
 }
 
 async function setSeat({ env, me, body, params: [cid] }) {
-  const c = await env.DB.prepare(
-    'SELECT c.larp_id, c.driver_id, c.seats, (SELECT count(*) FROM carpool_passengers p WHERE p.carpool_id = c.id) AS taken FROM carpools c WHERE c.id = ?')
-    .bind(cid).first();
+  const c = await one(env, `SELECT c.larp_id, c.driver_id, c.seats, u.name AS driver, (SELECT count(*) FROM carpool_passengers p WHERE p.carpool_id = c.id) AS taken
+    FROM carpools c JOIN users u ON u.id = c.driver_id WHERE c.id = ?`, cid);
   if (!c) return fail(404, 'Covoiturage introuvable.');
   if (c.driver_id === me.id) throw new Invalid('Tu conduis déjà cette voiture.');
-  const inside = await env.DB.prepare('SELECT 1 FROM carpool_passengers WHERE carpool_id = ? AND user_id = ?').bind(cid, me.id).first();
-  if (body?.going && !inside) {
+  const field = `passagers de ${c.driver} (covoiturage)`;
+  const inside = await one(env, 'SELECT 1 FROM carpool_passengers WHERE carpool_id = ? AND user_id = ?', cid, me.id);
+  if (body.going && !inside) {
     if (c.taken >= c.seats) throw new Invalid('Plus de place dans cette voiture.');
-    await env.DB.prepare('INSERT INTO carpool_passengers (carpool_id, user_id) VALUES (?, ?)').bind(cid, me.id).run();
-  } else if (!body?.going && inside) {
-    await env.DB.prepare('DELETE FROM carpool_passengers WHERE carpool_id = ? AND user_id = ?').bind(cid, me.id).run();
+    await env.DB.batch([env.DB.prepare('INSERT INTO carpool_passengers (carpool_id, user_id) VALUES (?, ?)').bind(cid, me.id),
+      auditStmt(env, me.id, 'gn', c.larp_id, field, null, me.name)]);
+  } else if (!body.going && inside) {
+    await env.DB.batch([env.DB.prepare('DELETE FROM carpool_passengers WHERE carpool_id = ? AND user_id = ?').bind(cid, me.id),
+      auditStmt(env, me.id, 'gn', c.larp_id, field, me.name, null)]);
   }
   return json(await loadLarp(env, c.larp_id));
 }
@@ -1152,15 +1123,21 @@ async function setSeat({ env, me, body, params: [cid] }) {
 async function addGear({ env, me, body, params: [id] }) {
   await checkLarp(env, Number(id));
   const g = cleanGear(body);
-  await env.DB.prepare('INSERT INTO gear_offers (larp_id, user_id, kind, description) VALUES (?, ?, ?, ?)').bind(id, me.id, g.kind, g.description).run();
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO gear_offers (larp_id, user_id, kind, description) VALUES (?, ?, ?, ?)').bind(id, me.id, g.kind, g.description),
+    auditStmt(env, me.id, 'gn', id, gearField(g.kind, me.name), null, g.description),
+  ]);
   return json(await loadLarp(env, id), 201);
 }
 
 async function deleteGear({ env, me, params: [gid] }) {
-  const g = await env.DB.prepare('SELECT larp_id, user_id FROM gear_offers WHERE id = ?').bind(gid).first();
+  const g = await one(env, 'SELECT g.*, u.name FROM gear_offers g JOIN users u ON u.id = g.user_id WHERE g.id = ?', gid);
   if (!g) return fail(404, 'Annonce introuvable.');
   if (g.user_id !== me.id && !canEdit(me)) throw new Denied('Seul son auteur peut retirer cette annonce.');
-  await env.DB.prepare('DELETE FROM gear_offers WHERE id = ?').bind(gid).run();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM gear_offers WHERE id = ?').bind(gid),
+    auditStmt(env, me.id, 'gn', g.larp_id, gearField(g.kind, g.name), g.description, null),
+  ]);
   return json(await loadLarp(env, g.larp_id));
 }
 
@@ -1171,24 +1148,24 @@ async function deleteGear({ env, me, params: [gid] }) {
 const GROUP_MODE_LABEL = { referent: 'référents seulement', join: 'chacun choisit son groupe', open: 'ouvert à tous' };
 
 async function groupRights(env, me, larpId) {
-  const l = await env.DB.prepare(`SELECT group_mode, EXISTS (SELECT 1 FROM larp_participants WHERE larp_id = larps.id AND user_id = ? AND status = 'confirmed') AS mine
-    FROM larps WHERE id = ?`).bind(me.id, larpId).first();
+  const l = await one(env, `SELECT group_mode, EXISTS (SELECT 1 FROM larp_participants WHERE larp_id = larps.id AND user_id = ? AND status = 'confirmed') AS mine
+    FROM larps WHERE id = ?`, me.id, larpId);
   if (!l) throw new Invalid('GN inconnu.');
   return { manage: canEdit(me) || (l.group_mode === 'open' && !!l.mine), join: !!l.mine && l.group_mode !== 'referent', unconfirmed: !l.mine && l.group_mode !== 'referent' };
 }
 const requireManage = r => { if (!r.manage) throw new Denied('Seuls les référents peuvent organiser les groupes de ce GN.'); };
-const groupOf = (env, larpId, gid) => env.DB.prepare('SELECT * FROM larp_groups WHERE id = ? AND larp_id = ?').bind(gid, larpId).first();
-const isConfirmed = (env, larpId, uid) => env.DB.prepare("SELECT 1 FROM larp_participants WHERE larp_id = ? AND user_id = ? AND status = 'confirmed'").bind(larpId, uid).first();
+const groupOf = (env, larpId, gid) => one(env, 'SELECT g.*, coalesce(u.name, g.leader_name) AS leader FROM larp_groups g LEFT JOIN users u ON u.id = g.leader_id WHERE g.id = ? AND g.larp_id = ?', gid, larpId);
+const isConfirmed = (env, larpId, uid) => one(env, "SELECT 1 FROM larp_participants WHERE larp_id = ? AND user_id = ? AND status = 'confirmed'", larpId, uid);
 // Le chef membre du site est placé dans son groupe s'il a confirmé sa présence. Sans gid (création), le groupe est le dernier inséré.
 const placeLeader = (env, larpId, gid, uid) => env.DB.prepare(`INSERT INTO larp_group_members (larp_id, group_id, user_id)
   SELECT ?1, coalesce(?2, (SELECT max(id) FROM larp_groups)), ?3 WHERE EXISTS (SELECT 1 FROM larp_participants WHERE larp_id = ?1 AND user_id = ?3 AND status = 'confirmed')
   ON CONFLICT(larp_id, user_id) DO UPDATE SET group_id = excluded.group_id`).bind(larpId, gid, uid);
-const larpName = async (env, id) => (await env.DB.prepare('SELECT name FROM larps WHERE id = ?').bind(id).first())?.name;
+const larpName = async (env, id) => (await one(env, 'SELECT name FROM larps WHERE id = ?', id))?.name;
 
 async function setGroupMode({ env, me, body, params: [id] }) {
   requireEdit(me);
-  if (!GROUP_MODES.includes(body?.mode)) throw new Invalid('Mode inconnu.');
-  const old = await env.DB.prepare('SELECT group_mode FROM larps WHERE id = ?').bind(id).first();
+  if (!GROUP_MODES.includes(body.mode)) throw new Invalid('Mode inconnu.');
+  const old = await one(env, 'SELECT group_mode FROM larps WHERE id = ?', id);
   if (!old) return fail(404, 'GN introuvable.');
   if (old.group_mode !== body.mode) await env.DB.batch([
     env.DB.prepare('UPDATE larps SET group_mode = ? WHERE id = ?').bind(body.mode, id),
@@ -1201,7 +1178,9 @@ async function saveGroup({ env, me, body, params: [id, gid] }) {
   const larpId = Number(id);
   requireManage(await groupRights(env, me, larpId));
   const g = cleanGroup(body);
-  if (g.leader_id && !(await env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(g.leader_id).first())) throw new Invalid('Chef de groupe inconnu.');
+  const user = g.leader_id && await one(env, 'SELECT name FROM users WHERE id = ?', g.leader_id);
+  if (g.leader_id && !user) throw new Invalid('Chef de groupe inconnu.');
+  const leader = user ? user.name : g.leader_name;
   const old = gid ? await groupOf(env, larpId, gid) : null;
   if (gid && !old) return fail(404, 'Groupe introuvable.');
   const st = old ? [
@@ -1211,6 +1190,8 @@ async function saveGroup({ env, me, body, params: [id, gid] }) {
     env.DB.prepare('INSERT INTO larp_groups (larp_id, name, description, leader_id, leader_name) VALUES (?, ?, ?, ?, ?)').bind(larpId, g.name, g.description, g.leader_id, g.leader_name),
     auditStmt(env, me.id, 'gn', larpId, 'groupe créé', null, g.name),
   ];
+  for (const [label, before, after] of [['chef', old?.leader || null, leader || null], ['description', old?.description || null, g.description || null]])
+    if (before !== after) st.push(auditStmt(env, me.id, 'gn', larpId, `${label} du groupe ${g.name}`, before, after));
   if (g.leader_id && g.leader_id !== old?.leader_id) st.push(placeLeader(env, larpId, gid ?? null, g.leader_id));
   if (g.leader_id !== (old?.leader_id ?? null)) {
     const ln = await larpName(env, larpId);
@@ -1242,13 +1223,12 @@ async function deleteGroup({ env, me, params: [id, gid] }) {
 // Place une personne (user_id) ou une saisie manuelle (entry_id) dans un groupe ; group_id vide = hors groupe.
 async function placePerson({ env, me, body, params: [id] }) {
   const larpId = Number(id), r = await groupRights(env, me, larpId);
-  const gid = body?.group_id ? Number(body.group_id) : null;
+  const gid = body.group_id ? Number(body.group_id) : null;
   const to = gid ? await groupOf(env, larpId, gid) : null;
   if (gid && !to) throw new Invalid('Groupe inconnu.');
-  if (body?.entry_id) {
+  if (body.entry_id) {
     requireManage(r);
-    const e = await env.DB.prepare('SELECT m.id, m.name, g.name AS grp FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.id = ? AND m.larp_id = ? AND m.user_id IS NULL')
-      .bind(body.entry_id, larpId).first();
+    const e = await one(env, 'SELECT m.id, m.name, g.name AS grp FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.id = ? AND m.larp_id = ? AND m.user_id IS NULL', body.entry_id, larpId);
     if (!e) return fail(404, 'Personne introuvable.');
     await env.DB.batch([
       gid ? env.DB.prepare('UPDATE larp_group_members SET group_id = ? WHERE id = ?').bind(gid, e.id) : env.DB.prepare('DELETE FROM larp_group_members WHERE id = ?').bind(e.id),
@@ -1256,12 +1236,12 @@ async function placePerson({ env, me, body, params: [id] }) {
     ]);
     return json({ ok: true });
   }
-  const uid = String(body?.user_id || '');
+  const uid = String(body.user_id || '');
   if (uid === me.id ? !(r.join || r.manage) : !r.manage) throw new Denied(uid !== me.id ? 'Seuls les référents peuvent placer les autres participants.'
     : r.unconfirmed ? 'Confirme ta présence à ce GN pour rejoindre un groupe.' : 'Les groupes de ce GN sont attribués par les référents.');
-  const u = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(uid).first();
+  const u = await one(env, 'SELECT name FROM users WHERE id = ?', uid);
   if (!u || !(await isConfirmed(env, larpId, uid))) throw new Invalid('Seuls les participants qui ont confirmé leur présence peuvent être placés dans un groupe.');
-  const from = await env.DB.prepare('SELECT g.name, g.leader_id FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.larp_id = ? AND m.user_id = ?').bind(larpId, uid).first();
+  const from = await one(env, 'SELECT g.name, g.leader_id FROM larp_group_members m JOIN larp_groups g ON g.id = m.group_id WHERE m.larp_id = ? AND m.user_id = ?', larpId, uid);
   if ((from?.name ?? null) === (to?.name ?? null)) return json({ ok: true });
   const ln = await larpName(env, larpId), link = `gn-${larpId}`;
   await env.DB.batch([
@@ -1282,7 +1262,7 @@ async function addGroupPerson({ env, me, body, params: [id, gid] }) {
   requireManage(await groupRights(env, me, larpId));
   const g = await groupOf(env, larpId, gid);
   if (!g) return fail(404, 'Groupe introuvable.');
-  const name = String(body?.name ?? '').trim().slice(0, 80);
+  const name = String(body.name ?? '').trim().slice(0, 80);
   if (!name) throw new Invalid('Indique un nom.');
   await env.DB.batch([
     env.DB.prepare('INSERT INTO larp_group_members (larp_id, group_id, name) VALUES (?, ?, ?)').bind(larpId, gid, name),
@@ -1304,16 +1284,16 @@ async function geocode(address) {
 }
 
 async function listPlaces({ env }) {
-  return json((await env.DB.prepare('SELECT id, name, address, info, lat, lon FROM places ORDER BY name').all()).results);
+  return json(await all(env, 'SELECT id, name, address, info, lat, lon FROM places ORDER BY name'));
 }
 
-async function savePlace({ env, me, body, params: [id] }) {
+async function savePlace({ env, me, body, params: [id], url, bg }) {
   requireEdit(me);
   const p = cleanPlace(body);
-  const old = id ? await env.DB.prepare('SELECT * FROM places WHERE id = ?').bind(id).first() : null;
+  const old = id ? await one(env, 'SELECT * FROM places WHERE id = ?', id) : null;
   if (id && !old) return fail(404, 'Lieu introuvable.');
   const unlock = old && await checkLock(env, 'place', id, body.lock_token);
-  if (await env.DB.prepare('SELECT 1 FROM places WHERE name = ? AND id IS NOT ?').bind(p.name, id ?? null).first()) throw new Invalid('Ce lieu existe déjà.');
+  if (await one(env, 'SELECT 1 FROM places WHERE name = ? AND id IS NOT ?', p.name, id ?? null)) throw new Invalid('Ce lieu existe déjà.');
   const [lat, lon] = old && old.address === p.address ? [old.lat, old.lon] : await geocode(p.address);
   const st = [];
   if (old) {
@@ -1322,24 +1302,25 @@ async function savePlace({ env, me, body, params: [id] }) {
       if (old[k] !== p[k]) st.push(auditStmt(env, me.id, 'lieu', id, label, old[k], p[k]));
     // Les évènements désignent le lieu par son nom : un renommage les suit.
     if (old.name !== p.name) st.push(
-      env.DB.prepare('UPDATE trainings SET place = ? WHERE place = ?').bind(p.name, old.name),
+      env.DB.prepare('UPDATE trainings SET place = ?, gcal_dirty = gcal_dirty + 1 WHERE place = ?').bind(p.name, old.name),
       env.DB.prepare('UPDATE larps SET place = ? WHERE place = ?').bind(p.name, old.name));
     st.push(unlock);
   } else st.push(
     env.DB.prepare('INSERT INTO places (name, address, info, lat, lon) VALUES (?, ?, ?, ?, ?)').bind(p.name, p.address, p.info, lat, lon),
-    env.DB.prepare(`INSERT INTO audit_log (actor_id, object_type, object_id, field, before, after) VALUES (?, 'lieu', (SELECT max(id) FROM places), 'création', NULL, ?)`).bind(me.id, p.name));
+    auditNew(env, me.id, 'lieu', 'places', p.name));
   // Deux créations simultanées du même nom : la contrainte UNIQUE tranche, la seconde reçoit un message clair.
   await env.DB.batch(st).catch(e => { throw /UNIQUE/.test(e.message) ? new Invalid('Ce lieu existe déjà.') : e; });
+  bgCal(bg, env, url.origin);
   return listPlaces({ env });
 }
 
 async function deletePlace({ env, me, params: [id] }) {
   requireEdit(me);
-  const old = await env.DB.prepare('SELECT name FROM places WHERE id = ?').bind(id).first();
+  const old = await one(env, 'SELECT name FROM places WHERE id = ?', id);
   if (!old) return fail(404, 'Lieu introuvable.');
-  await checkFree(env, me, 'place', id);
+  const unlock = await checkFree(env, me, 'place', id);
   await env.DB.batch([env.DB.prepare('DELETE FROM places WHERE id = ?').bind(id),
-    env.DB.prepare("DELETE FROM edit_locks WHERE object_type = 'place' AND object_id = ?").bind(Number(id)),
+    unlock,
     auditStmt(env, me.id, 'lieu', id, 'suppression', old.name, null)]);
   return listPlaces({ env });
 }
@@ -1351,21 +1332,20 @@ async function history({ env, me, url }) {
   // Jours en heure locale du navigateur (décalage en minutes).
   // ponytail: décalage du jour consulté appliqué à toutes les dates, ±1 h sur les jours de l'autre saison (heure d'été/hiver) près de minuit.
   const tz = Math.max(-840, Math.min(840, Number(url.searchParams.get('tz')) || 0)) + ' minutes';
-  const days = (await env.DB.prepare(
-    `SELECT DISTINCT date(at, ?2) AS d FROM audit_log WHERE ?1 IS NULL OR object_type = ?1 ORDER BY d DESC`)
-    .bind(type, tz).all()).results.map(r => r.d);
+  const days = (await all(env, 'SELECT DISTINCT date(at, ?2) AS d FROM audit_log WHERE ?1 IS NULL OR object_type = ?1 ORDER BY d DESC', type, tz)).map(r => r.d);
   const day = days.includes(url.searchParams.get('day')) ? url.searchParams.get('day') : days[0] ?? null;
-  const { results } = await env.DB.prepare(
-    `SELECT a.at, a.object_type, a.object_id, a.field, a.before, a.after, u.name AS actor,
-       CASE WHEN a.object_type = 'entraînement' THEN (SELECT title || ' · ' || date FROM trainings WHERE id = a.object_id)
+  const results = await all(env, `SELECT a.at, a.object_type, a.object_id, a.field, a.before, a.after, u.name AS actor,
+       CASE WHEN a.object_type IN ('entraînement', 'avis') THEN (SELECT title || ' · ' || date FROM trainings WHERE id = a.object_id)
             WHEN a.object_type = 'profil' THEN (SELECT name FROM users WHERE id = a.object_id)
             WHEN a.object_type = 'exercice' THEN (SELECT title FROM exercises WHERE id = a.object_id)
             WHEN a.object_type = 'arme' THEN (SELECT name FROM weapons WHERE id = a.object_id)
             WHEN a.object_type = 'gn' THEN (SELECT name FROM larps WHERE id = a.object_id)
-            WHEN a.object_type = 'avis' THEN (SELECT title || ' · ' || date FROM trainings WHERE id = a.object_id)
+            -- L'id d'un lieu supprimé peut resservir : pas de nom sur les lignes antérieures à la suppression.
+            WHEN a.object_type = 'lieu' THEN (SELECT name FROM places WHERE id = a.object_id AND NOT EXISTS (
+              SELECT 1 FROM audit_log d WHERE d.object_type = 'lieu' AND d.object_id = a.object_id AND d.field = 'suppression' AND d.id >= a.id))
             WHEN a.object_type = 'réglage' THEN 'Bot Discord' END AS label, a.comment
      FROM audit_log a JOIN users u ON u.id = a.actor_id
-     WHERE (?1 IS NULL OR a.object_type = ?1) AND date(a.at, ?2) = ?3 ORDER BY a.id DESC`).bind(type, tz, day).all();
+     WHERE (?1 IS NULL OR a.object_type = ?1) AND date(a.at, ?2) = ?3 ORDER BY a.id DESC`, type, tz, day);
   return json({ days, day, rows: results });
 }
 

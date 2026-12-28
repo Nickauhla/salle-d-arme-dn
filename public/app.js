@@ -26,8 +26,9 @@ const when = at => new Date(at.replace(' ', 'T') + 'Z').toLocaleString('fr-FR', 
 let monthStart = firstOfMonth(new Date());
 
 // ---------- outils ----------
-async function api(path, { method = 'GET', body } = {}) {
-  const r = await fetch('/api' + path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+// Écriture : toujours un corps JSON, exigé par le serveur.
+async function api(path, method = 'GET', body = {}) {
+  const r = await fetch('/api' + path, method === 'GET' ? {} : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== '/me') { me = null; renderLogin(); }
   if (!r.ok) throw new Error(data.error || 'Erreur ' + r.status);
@@ -42,6 +43,19 @@ function toast(text) {
   const t = $('#toast'); t.textContent = text; t.classList.add('on');
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), Math.max(2500, text.length * 60));
 }
+// Action sans bouton à désactiver : le toast dit ce qui est fait, ou l'erreur. Renvoie false en cas d'erreur.
+const attempt = (action, done) => action.then(() => { if (done) toast(done); return true; }, e => { toast(e.message); return false; });
+const formData = form => Object.fromEntries(new FormData(form));
+// Envoi d'un formulaire : bouton bloqué (un double clic créerait deux fois), rendu seulement en cas d'erreur
+// puisque la page est redessinée après un succès. L'erreur s'affiche dans .err s'il existe, sinon en toast.
+async function submitting(form, action) {
+  const btn = form.querySelector('.btn:not([type=button])'), err = form.querySelector('.err');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try { await action(form); }
+  catch (e) { btn.disabled = false; if (err) err.textContent = e.message; else toast(e.message); }
+}
+const onSubmit = (form, action) => { if (form) form.onsubmit = e => { e.preventDefault(); submitting(form, action); }; };
 // Remplace confirm() : <dialog> natif (Échap et Annuler renvoient false).
 function ask(text, title = 'Confirmer la suppression') {
   const d = $('#ask'); d.querySelector('h3').textContent = title; d.querySelector('p').textContent = text;
@@ -55,7 +69,7 @@ let lock = null;   // { path, token, at } : verrou détenu par cet onglet
 async function takeLock(type, id) {
   releaseLock();
   const path = `/locks/${type}/${id}`;
-  const { token } = await api(path, { method: 'POST', body: {} });
+  const { token } = await api(path, 'POST');
   lock = { path, token, at: Date.now() };
 }
 function releaseLock(keepalive = false) {
@@ -67,10 +81,26 @@ function releaseLock(keepalive = false) {
 document.addEventListener('input', () => {
   if (!lock || Date.now() - lock.at < 60_000) return;
   lock.at = Date.now();
-  api(lock.path, { method: 'POST', body: { token: lock.token } }).catch(e => toast(e.message));
+  api(lock.path, 'POST', { token: lock.token }).catch(e => toast(e.message));
 });
 addEventListener('pagehide', () => releaseLock(true));
+// Verrou d'abord, puis relecture : le formulaire part de la version à jour.
+async function lockAndLoad(type, path, id) { await takeLock(type, id); return api(`${path}/${id}`); }
+
+// ---------- morceaux de HTML partagés ----------
+const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
+// <option> à partir de [[valeur, libellé], …].
+const options = (pairs, selected) => pairs.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(selected ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('');
+const LEVELS = [1, 2, 3, 4, 5].map(n => [n, n]);
+const segment = (pairs, on, attr) => pairs.map(([k, v]) => `<button class="${k === on ? 'on' : ''}" ${attr}="${k}" aria-pressed="${k === on}">${v}</button>`).join('');
+const people = list => list.map(p => `<span>${avatar(p)}${esc(p.name)}${lvl(p.level)}</span>`).join('');
+const trainingList = list => `<ul class="used">${list.map(t => `<li><a href="#entrainement-${t.id}">${esc(t.title)}</a> — ${longDate(t.date)}</li>`).join('')}</ul>`;
 const change = (b, a) => `${b != null ? `<q>${esc(b)}</q> → ` : ''}<q>${esc(a ?? '—')}</q>`;
+const historyList = (list, empty = 'Aucune modification.') => `<div class="hist">${list.map(h =>
+  `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}${h.comment ? ` — <i>${esc(h.comment)}</i>` : ''}</div>`).join('') || empty}</div>`;
+const historySection = list => list ? `<h3>Historique</h3>${historyList(list)}` : '';
+// Échange l'élément i avec son voisin (step : -1 ou 1), sans sortir de la liste.
+function moveItem(list, i, step) { const j = i + step; if (j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]]; }
 
 // ---------- navigation ----------
 function nav(h) {
@@ -97,7 +127,7 @@ function drawNotifs() {
       : '<p class="muted">Aucune notification.</p>');
 }
 const loadNotifs = () => api('/notifications').then(d => { notifs = d; drawNotifs(); }).catch(() => {});
-const readNotif = id => api(`/notifications${id ? '/' + id : ''}/read`, { method: 'POST', body: {} }).then(d => { notifs = d; drawNotifs(); }).catch(e => toast(e.message));
+const readNotif = id => api(`/notifications${id ? '/' + id : ''}/read`, 'POST').then(d => { notifs = d; drawNotifs(); }).catch(e => toast(e.message));
 function toggleNotifs(open) {
   const p = $('#notifs');
   if (!p) return;
@@ -114,6 +144,18 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#notifs')?.hidden) { toggleNotifs(false); $('#bell').focus(); } });
 
+// Pages plein écran : [adresse, rendu, réservée aux référents].
+const PAGES = [
+  [/^historique$/, () => renderHistory(), true],
+  [/^membres$/, () => renderMembers(), true],
+  [/^membre-([\w-]+)$/, id => renderProfile(id), true],
+  [/^profil$/, () => renderProfile(me.id)],
+  [/^gn$/, () => renderLarps()],
+  [/^gn-(\d+)$/, id => renderLarp(+id)],
+  [/^niveaux$/, () => renderLevels()],
+  [/^exercices$/, () => renderExercises()],
+  [/^exercice-(\d+)$/, id => renderExercise(+id)],
+];
 async function route() {
   if (!me) return;
   const h = location.hash.slice(1) || 'planning';
@@ -122,23 +164,19 @@ async function route() {
   drawNotifs();
   loadNotifs();
   try {
-    if (h === 'historique' && canEdit()) { closeSheet(false); return await renderHistory(); }
-    if (h === 'membres' && canEdit()) { closeSheet(false); return await renderMembers(); }
-    if (h === 'profil') { closeSheet(false); return await renderProfile(me.id); }
-    if (h === 'gn') { closeSheet(false); return await renderLarps(); }
-    if (h === 'niveaux') { closeSheet(false); return renderLevels(); }
-    const gn = h.match(/^gn-(\d+)$/);
-    if (gn) { closeSheet(false); return await renderLarp(+gn[1]); }
-    const mb = h.match(/^membre-([\w-]+)$/);
-    if (mb && canEdit()) { closeSheet(false); return await renderProfile(mb[1]); }
-    if (h === 'exercices') { closeSheet(false); return await renderExercises(); }
-    const ex = h.match(/^exercice-(\d+)$/);
-    if (ex) { closeSheet(false); return await renderExercise(+ex[1]); }
+    for (const [re, render, editorsOnly] of PAGES) {
+      const m = (!editorsOnly || canEdit()) && h.match(re);
+      if (m) { closeSheet(false); return await render(m[1]); }
+    }
+    // Le reste s'affiche sur le planning, la fiche d'un entraînement dans le panneau.
     if (main.dataset.view !== 'planning') await renderPlanning();
     const m = h.match(/^entrainement-(\d+)$/);
     if (m) await showTraining(+m[1]); else closeSheet(false);
   } catch (e) { if (me) toast(e.message); }
 }
+
+// Va à une page, ou la recharge si on y est déjà.
+const go = h => location.hash === '#' + h ? route() : void (location.hash = h);
 
 function renderLogin() {
   $('#nav').innerHTML = '';
@@ -152,14 +190,15 @@ function renderLogin() {
 // ---------- planning (au mois) ----------
 // Une couleur par référent (ou thème, faute de référent), attribuée dans l'ordre alphabétique des clés affichées.
 const PAL = ['#c2470b', '#23408e', '#3f6a35', '#6a3d7a', '#9b2d20', '#2f6f73'];
-const leadKey = t => t.leads.map(l => l.name).join(', ') || t.theme || t.title;
-const colorMap = list => new Map([...new Set(list.map(leadKey))].sort((a, b) => a.localeCompare(b)).map((k, i) => [k, PAL[i % PAL.length]]));
+const leadNames = t => t.leads.map(l => l.name).join(', ');
+const leadKey = t => leadNames(t) || t.theme || t.title;
+const leadKeys = list => [...new Set(list.map(leadKey))].sort((a, b) => a.localeCompare(b));
+const colorMap = list => new Map(leadKeys(list).map((k, i) => [k, PAL[i % PAL.length]]));
 const isOpen = t => !t.cancelled && t.date >= iso(new Date());
 const regButton = (t, registered, cls = 'btn small', offLabel = '✓ Inscrit') => isOpen(t)
   ? `<button class="${cls}${registered ? ' on' : ''}" data-reg="${t.id}" data-going="${registered ? '' : '1'}"${registered ? ' title="Clique pour te désinscrire"' : ''}>${registered ? offLabel : 'Je viens'}</button>` : '';
 const regCount = t => `${t.reg_count || 'aucun'} inscrit${t.reg_count > 1 ? 's' : ''}${t.registered ? ' · dont toi' : ''}`;
 const placeShort = p => esc(String(p || '').split(',')[0]);
-const mapLink = p => p ? `<a class="map" href="https://www.openstreetmap.org/search?query=${encodeURIComponent(p)}" target="_blank" rel="noopener">Itinéraire ↗</a>` : '';
 // Lieu enregistré dont le nom correspond au texte saisi sur l'évènement.
 const placeOf = name => name && places?.find(p => p.name === name);
 const loadPlaces = async () => (places = await api('/places'));
@@ -173,7 +212,7 @@ function placeCard(ev) {
   const name = ev.place;
   if (!name) return '';
   const p = placeOf(name) || { name, lat: ev.lat, lon: ev.lon };
-  if (p.lat == null) return `<h3>Lieu</h3><p>${esc(name)} ${mapLink(name).replace('class="map"', 'class="ext"')}</p>`;
+  if (p.lat == null) return `<h3>Lieu</h3><p>${esc(name)} <a class="ext" href="https://www.openstreetmap.org/search?query=${encodeURIComponent(name)}" target="_blank" rel="noopener">Itinéraire ↗</a></p>`;
   return `<h3>Lieu</h3><div class="place"><b>${esc(p.name)}</b>${p.address ? `<span>${esc(p.address)}</span>` : ''}
       ${p.info ? `<p class="pre">${esc(p.info)}</p>` : ''}
       <a class="ext" href="https://www.openstreetmap.org/directions?route=%3B${p.lat}%2C${p.lon}" target="_blank" rel="noopener">Itinéraire ↗</a></div>
@@ -232,30 +271,32 @@ function closeSugg(box) {
   list.hidden = true; f.setAttribute('aria-expanded', 'false'); f.removeAttribute('aria-activedescendant');
 }
 
-const same = (list, f) => list.every(t => f(t) === f(list[0]));
+// Mêmes horaires et même lieu pour toutes les séances du jour : affichés une seule fois.
+const slot = t => `${t.start_time}${t.end_time}${t.place}`;
+const sameSlot = list => list.every(t => slot(t) === slot(list[0]));
 
 // Une case de jour : un bandeau commun, une ligne par séance.
 function dayTile(list, cmap, star) {
   const d = list[0].date, off = list.every(t => t.cancelled), past = d < iso(new Date());
-  const common = same(list, t => `${t.start_time}${t.end_time}${t.place}`);
+  const common = sameSlot(list);
   return `<div class="dayt${d === star ? ' star' : ''}${past ? ' past' : ''}${off ? ' off' : ''}">
     <div class="band"><span class="flag">${parse(d).getDate()}</span>
       <small>${common ? `${esc(list[0].start_time)} – ${esc(list[0].end_time)}${list[0].place ? ' · ' + placeShort(list[0].place) : ''}` : ''}</small>
       ${off ? '<span class="tagc">Annulé</span>' : d === star ? '<span class="nx">Prochain</span>' : ''}</div>
     ${list.map(t => `<div class="sess${t.cancelled ? ' cancel' : ''}" style="--c:${cmap.get(leadKey(t))}">
       <button class="open" data-open="${t.id}"><b>${esc(t.title)}</b>
-        ${t.level ? `<small class="lv">Niveau ${t.level} conseillé</small>` : ''}<span>${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : 'Référent à définir'}${common ? '' : ` · ${esc(t.start_time)}–${esc(t.end_time)}`} · ${t.cancelled ? 'annulé' : regCount(t)}</span></button>
+        ${t.level ? `<small class="lv">Niveau ${t.level} conseillé</small>` : ''}<span>${t.leads.length ? esc(leadNames(t)) : 'Référent à définir'}${common ? '' : ` · ${esc(t.start_time)}–${esc(t.end_time)}`} · ${t.cancelled ? 'annulé' : regCount(t)}</span></button>
       ${regButton(t, t.registered, 'go')}</div>`).join('')}</div>`;
 }
 
 // L'affiche du prochain jour d'entraînement, quel que soit le mois affiché.
 function poster(list, cmap) {
-  const t0 = list[0], d = parse(t0.date), common = same(list, t => `${t.start_time}${t.end_time}${t.place}`);
+  const t0 = list[0], d = parse(t0.date), common = sameSlot(list);
   return `<section class="poster" aria-label="Prochain entraînement"><div class="pl"><div class="kick">Prochain entraînement</div>
       <h3>${longDate(t0.date)}</h3>
       ${common ? `<div class="pmeta">${esc(t0.start_time)} – ${esc(t0.end_time)}${t0.place ? ' · ' + esc(t0.place) : ''}</div>` : ''}
       <div class="grps">${list.map(t => `<div class="pgrp" style="--c:${cmap.get(leadKey(t))}">
-        <button class="open" data-open="${t.id}"><small>${t.leads.length ? esc(t.leads.map(l => l.name).join(', ')) : esc(t.theme || 'Entraînement')}</small>
+        <button class="open" data-open="${t.id}"><small>${t.leads.length ? esc(leadNames(t)) : esc(t.theme || 'Entraînement')}</small>
           <b>${esc(t.title)}</b>${common ? '' : `<em>${esc(t.start_time)} – ${esc(t.end_time)} · ${placeShort(t.place)}</em>`}
           ${t.theme && t.leads.length ? `<em>${esc(t.theme)}</em>` : ''}</button>
         <div class="gf"><span>${regCount(t)}</span>${regButton(t, t.registered, 'btn')}</div></div>`).join('')}</div></div>
@@ -293,7 +334,7 @@ async function renderPlanning() {
     <h3 class="sub">Tout le mois</h3>
     ${list.length ? `<div class="cal">${cells}</div>
       <div class="mlist">${keys.map(k => dayTile(list.filter(t => t.date === k), cmap, star)).join('')}</div>
-      <div class="legend">${[...new Set(list.map(leadKey))].sort((a, b) => a.localeCompare(b)).map(k => `<span style="--c:${cmap.get(k)}"><i></i>${esc(k)}</span>`).join('')}</div>`
+      <div class="legend">${leadKeys(list).map(k => `<span style="--c:${cmap.get(k)}"><i></i>${esc(k)}</span>`).join('')}</div>`
       : '<p class="empty">Aucun entraînement ce mois-ci.</p>'}
   </div>`;
 }
@@ -330,17 +371,16 @@ async function showTraining(id) {
       ${t.cancelled ? '<button class="btn alt" id="del-t">Supprimer</button>' : ''}</div>` : ''}
     ${placeCard(t)}
     <h3>Référents</h3>
-    <div class="people">${t.leads.length ? t.leads.map(l => `<span>${avatar(l)}${esc(l.name)}</span>`).join('') : '<span class="muted">À définir</span>'}</div>
+    <div class="people">${people(t.leads) || '<span class="muted">À définir</span>'}</div>
     <h3>Inscrits · ${t.registrants.length}</h3>
     ${t.open ? `<div class="acts reg">${regButton(t, t.registered, 'btn', 'Je ne viens plus')}${t.registered ? '<span>Tu es inscrit.</span>' : ''}</div>` : ''}
-    <div class="people">${t.registrants.map(r => `<span>${avatar(r)}${esc(r.name)}${lvl(r.level)}</span>`).join('') || '<span class="muted">Personne pour l’instant.</span>'}</div>
+    <div class="people">${people(t.registrants) || '<span class="muted">Personne pour l’instant.</span>'}</div>
     <h3>Programme${total ? ` · ${total} min` : ''}</h3>
     ${t.program.length ? `<ol class="prog">${t.program.map(p => `<li><span class="d">${p.minutes ? `${p.minutes}′` : '•'}</span>
       <div>${p.exercise_id ? `<a href="#exercice-${p.exercise_id}">${esc(p.label)}</a>` : esc(p.label)}${p.note ? `<small>${esc(p.note)}</small>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">Programme pas encore défini.</p>'}
     ${t.gear ? `<h3>Matériel à prévoir</h3><p class="pre">${esc(t.gear)}</p>` : ''}
     ${feedbackSection(t)}
-    ${t.history ? `<h3>Historique</h3><div class="hist">${t.history.map(h =>
-      `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}</div>`).join('') || 'Aucune modification.'}</div>` : ''}`);
+    ${historySection(t.history)}`);
 }
 
 // ---------- avis ----------
@@ -367,8 +407,6 @@ function feedbackSection(t) {
 // Recharge la fiche sans perdre la position dans le panneau.
 async function refreshTraining() { const y = sheet.scrollTop; await showTraining(cur.id); sheet.scrollTop = y; }
 
-const payload = (t, extra = {}) => ({ ...t, leads: t.leads.map(l => l.id), ...extra });
-
 // ---------- formulaire entraînement / série ----------
 async function editForm(t, series = false) {
   users ??= await api('/users');
@@ -383,18 +421,18 @@ async function editForm(t, series = false) {
       <label>Titre<input name="title" required maxlength="120" value="${esc(t?.title)}"></label>
       <label>Thématique<input name="theme" maxlength="80" value="${esc(t?.theme)}" placeholder="Épée et bouclier, préparation GN…"></label>
       ${series
-        ? `<div class="grid2"><label>Jour<select name="weekday">${DAY.map((d, i) => `<option value="${i}">${d}</option>`).join('')}</select></label>
+        ? `<div class="grid2"><label>Jour<select name="weekday">${options(DAY.map((d, i) => [i, d]))}</select></label>
            <label>Du<input type="date" name="from" required value="${defDate}"></label><label>Au<input type="date" name="to" required></label></div>`
         : `<label>Date<input type="date" name="date" required value="${esc(t?.date || defDate)}"></label>`}
       <div class="grid2">
         <label>Début<input type="time" name="start_time" required value="${esc(t?.start_time || '14:30')}"></label>
         <label>Fin<input type="time" name="end_time" required value="${esc(t?.end_time || '18:00')}"></label>
         <label>Niveau conseillé<select name="level"><option value="">Tous niveaux</option>
-          ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${t?.level === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+          ${options(LEVELS, t?.level)}</select></label>
       </div>
       ${placeField(t)}
       <label>Préparation d’un GN<select name="larp_id"><option value="">Aucun</option>
-        ${larpOptions.map(l => `<option value="${l.id}" ${l.id === t?.larp_id ? 'selected' : ''}>${esc(l.name)} (${dateRange(l.start_date, l.end_date)})</option>`).join('')}</select></label>
+        ${options(larpOptions.map(l => [l.id, `${l.name} (${dateRange(l.start_date, l.end_date)})`]), t?.larp_id)}</select></label>
       <fieldset><legend>Référents</legend><div class="checks">${leads.map(u =>
         `<label><input type="checkbox" name="leads" value="${esc(u.id)}" ${sel.has(u.id) ? 'checked' : ''}>${esc(u.name)}</label>`).join('')
         || '<span class="muted">Aucun référent nommé pour l’instant.</span>'}</div></fieldset>
@@ -407,7 +445,7 @@ async function editForm(t, series = false) {
   prog = (t?.program || []).map(p => ({ ...p }));
   drawProg();
   drawPlacePreview($('.placepick'));
-  $('#tf').onsubmit = e => { e.preventDefault(); save(e.target, t, series); };
+  onSubmit($('#tf'), form => save(form, t, series));
 }
 
 function drawProg() {
@@ -415,8 +453,7 @@ function drawProg() {
       <label>Minutes<input type="number" min="0" max="600" data-k="minutes" value="${p.minutes}"></label>
       <div class="f"><label>Bloc<input data-k="label" maxlength="200" value="${esc(p.label)}" placeholder="Échauffement, exercice, combat libre…"></label>
         <label>Fiche d’exercice<select data-k="exercise_id"><option value="">Aucune</option>
-          ${exercises.filter(e => e.status === 'validated' || e.id === p.exercise_id).map(e =>
-            `<option value="${e.id}" ${e.id === p.exercise_id ? 'selected' : ''}>${esc(e.title)}</option>`).join('')}</select></label>
+          ${options(exercises.filter(e => e.status === 'validated' || e.id === p.exercise_id).map(e => [e.id, e.title]), p.exercise_id)}</select></label>
         <label>Note<input data-k="note" maxlength="500" value="${esc(p.note)}"></label></div>
       <div class="b"><button type="button" class="icon" data-mv="-1" aria-label="Monter le bloc">↑</button>
         <button type="button" class="icon" data-mv="1" aria-label="Descendre le bloc">↓</button>
@@ -425,30 +462,24 @@ function drawProg() {
 }
 
 async function save(form, t, series) {
-  const f = new FormData(form);
-  const body = Object.fromEntries([...f.entries()].filter(([k]) => k !== 'leads'));
-  body.leads = f.getAll('leads');
-  body.program = prog;
-  const btn = form.querySelector('.btn'); btn.disabled = true;
-  try {
-    if (series) {
-      const r = await api('/series', { method: 'POST', body: { ...body, weekday: Number(body.weekday) } });
-      monthStart = firstOfMonth(parse(r.dates[0]));
-      closeSheet(); await renderPlanning();
-      toast(`${r.created} séances créées`);
-    } else if (t?.id) {
-      await api('/trainings/' + t.id, { method: 'PUT', body: { ...body, cancelled: t.cancelled, lock_token: lock?.token } });
-      lock = null;   // libéré par le serveur
-      await renderPlanning(); await showTraining(t.id);
-      toast('Modifications enregistrées');
-    } else {
-      const n = await api('/trainings', { method: 'POST', body });
-      monthStart = firstOfMonth(parse(n.date));
-      await renderPlanning();
-      location.hash = 'entrainement-' + n.id;
-      toast('Entraînement créé');
-    }
-  } catch (e) { $('#ferr').textContent = e.message; btn.disabled = false; }
+  const body = { ...formData(form), leads: new FormData(form).getAll('leads'), program: prog };
+  if (series) {
+    const r = await api('/series', 'POST', { ...body, weekday: Number(body.weekday) });
+    monthStart = firstOfMonth(parse(r.dates[0]));
+    closeSheet(); await renderPlanning();
+    toast(`${r.created} séances créées`);
+  } else if (t?.id) {
+    await api('/trainings/' + t.id, 'PUT', { ...body, cancelled: t.cancelled, lock_token: lock?.token });
+    lock = null;   // libéré par le serveur
+    await renderPlanning(); await showTraining(t.id);
+    toast('Modifications enregistrées');
+  } else {
+    const n = await api('/trainings', 'POST', body);
+    monthStart = firstOfMonth(parse(n.date));
+    await renderPlanning();
+    location.hash = 'entrainement-' + n.id;
+    toast('Entraînement créé');
+  }
 }
 
 // ---------- bibliothèque : exercices, jeux, références ----------
@@ -472,8 +503,8 @@ async function renderExercises() {
     <div class="seg" id="extabs" role="group" aria-label="Type de fiche"></div>
     <div class="tools">
       <label>Rechercher<input type="search" id="exq" value="${esc(exFilter.q)}" placeholder="Titre, catégorie, mot-clé…"></label>
-      <label>Catégorie<select id="exw"><option value="">Toutes</option>${weapons.map(w => `<option ${w === exFilter.w ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label>
-      <label>Niveau<select id="exl"><option value="">Tous</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${String(n) === exFilter.l ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label>Catégorie<select id="exw"><option value="">Toutes</option>${options(weapons.map(w => [w, w]), exFilter.w)}</select></label>
+      <label>Niveau<select id="exl"><option value="">Tous</option>${options(LEVELS, exFilter.l)}</select></label>
     </div>
     <div id="exlist"></div></div>`;
   drawExercises();
@@ -534,20 +565,15 @@ async function renderExercise(id) {
       <div class="row"><button class="btn warn small">Confirmer le refus</button><button type="button" class="btn alt small" id="rejx">Annuler</button></div></form>` : ''}
     <article class="exbody">${e.blocks.map(blockHtml).join('') || '<p class="muted">Pas encore de contenu.</p>'}</article>
     <h3>Utilisé dans</h3>
-    ${e.used_in.length ? `<ul class="used">${e.used_in.map(t => `<li><a href="#entrainement-${t.id}">${esc(t.title)}</a> — ${longDate(t.date)}</li>`).join('')}</ul>`
+    ${e.used_in.length ? trainingList(e.used_in)
       : '<p class="muted">Aucun entraînement pour l’instant.</p>'}
-    ${e.history ? `<h3>Historique</h3><div class="hist">${e.history.map(h =>
-      `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}${h.comment ? ` — <i>${esc(h.comment)}</i>` : ''}</div>`).join('')}</div>` : ''}
+    ${historySection(e.history)}
   </div>`;
-  const f = $('#rejf');
-  if (f) f.onsubmit = async ev => {
-    ev.preventDefault();
-    if (!f.comment.value.trim()) return toast('Indique le motif du refus.');
-    try {
-      await api(`/exercises/${e.id}/status`, { method: 'POST', body: { status: 'rejected', comment: f.comment.value } });
-      toast('Proposition refusée, l’auteur est prévenu'); await renderExercise(e.id);
-    } catch (err) { toast(err.message); }
-  };
+  onSubmit($('#rejf'), async f => {
+    if (!f.comment.value.trim()) throw new Error('Indique le motif du refus.');
+    await api(`/exercises/${e.id}/status`, 'POST', { status: 'rejected', comment: f.comment.value });
+    toast('Proposition refusée, l’auteur est prévenu'); await renderExercise(e.id);
+  });
 }
 
 function exerciseForm(e) {
@@ -569,7 +595,7 @@ function exerciseForm(e) {
         `<label><input type="checkbox" name="weapons" value="${esc(c)}" ${sel.has(c) ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div></fieldset>
       <div class="grid2">
         <label>Niveau conseillé<select name="level"><option value="">Tous niveaux</option>
-          ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${e?.level === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+          ${options(LEVELS, e?.level)}</select></label>
         <label class="notref">Durée (min)<input type="number" name="minutes" min="0" max="600" value="${esc(e?.minutes)}"></label>
         <label class="notref">Participants<input name="participants" maxlength="40" value="${esc(e?.participants)}" placeholder="2, 6 à 10…"></label>
       </div>
@@ -583,7 +609,7 @@ function exerciseForm(e) {
       <div class="acts"><button class="btn" id="ex-save">${e?.status === 'rejected' && !canEdit() ? 'Renvoyer pour validation' : e ? 'Enregistrer' : canEdit() ? 'Créer la fiche' : 'Envoyer la proposition'}</button></div>
     </form></div>`;
   drawBlocks();
-  $('#exf').onsubmit = ev => { ev.preventDefault(); saveExercise(ev.target, e); };
+  onSubmit($('#exf'), form => saveExercise(form, e));
 }
 
 function drawBlocks() {
@@ -623,15 +649,11 @@ async function uploadImage(file) {
 }
 
 async function saveExercise(form, e) {
-  const fd = new FormData(form);
-  const body = { ...Object.fromEntries(fd), weapons: fd.getAll('weapons').join(', '), blocks, lock_token: lock?.token };
-  const btn = $('#ex-save'); btn.disabled = true;
-  try {
-    const saved = await api(e ? '/exercises/' + e.id : '/exercises', { method: e ? 'PUT' : 'POST', body });
-    lock = null;   // libéré par le serveur
-    toast(saved.status === 'proposed' && e?.status !== 'proposed' ? 'Proposition envoyée' : e ? 'Fiche enregistrée' : 'Fiche créée');
-    if (location.hash === '#exercice-' + saved.id) await renderExercise(saved.id); else location.hash = 'exercice-' + saved.id;
-  } catch (err) { $('#exerr').textContent = err.message; btn.disabled = false; }
+  const body = { ...formData(form), weapons: new FormData(form).getAll('weapons').join(', '), blocks, lock_token: lock?.token };
+  const saved = await api(e ? '/exercises/' + e.id : '/exercises', e ? 'PUT' : 'POST', body);
+  lock = null;   // libéré par le serveur
+  toast(saved.status === 'proposed' && e?.status !== 'proposed' ? 'Proposition envoyée' : e ? 'Fiche enregistrée' : 'Fiche créée');
+  await go('exercice-' + saved.id);
 }
 
 // ---------- GN ----------
@@ -646,7 +668,7 @@ async function renderLarps() {
   main.innerHTML = `<div class="wrap">
     <div class="wk"><h2>GN</h2>${canEdit() ? '<button class="btn small" id="new-gn">+ Nouveau GN</button>' : ''}</div>
     ${tags.length ? `<div class="tools"><label>Mot-clé<select id="gntag"><option value="">Tous</option>
-      ${tags.map(t => `<option ${t === larpTag ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label></div>` : ''}
+      ${options(tags.map(t => [t, t]), larpTag)}</select></label></div>` : ''}
     <div id="gnlist"></div></div>`;
   drawLarps();
 }
@@ -659,18 +681,20 @@ function drawLarps() {
       <div class="tm">${dateRange(l.start_date, l.end_date)}</div><h3>${esc(l.name)}</h3>
       ${l.place ? `<div class="th">${esc(l.place)}</div>` : ''}
       ${l.tags ? `<div class="kinds">${l.tags.split(', ').map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
-      <div class="meta">${l.participants} participant${l.participants > 1 ? 's' : ''} · ${l.confirmed} confirmé${l.confirmed > 1 ? 's' : ''}
-        ${l.trainings ? ` · ${l.trainings} entraînement${l.trainings > 1 ? 's' : ''} de préparation` : ''}</div></a>`;
+      <div class="meta">${plural(l.participants, 'participant')} · ${plural(l.confirmed, 'confirmé')}
+        ${l.trainings ? ` · ${plural(l.trainings, 'entraînement')} de préparation` : ''}</div></a>`;
   $('#gnlist').innerHTML = `${next.length ? `<div class="exgrid">${next.map(card).join('')}</div>`
       : `<p class="empty">${larpTag ? 'Aucun GN à venir avec ce mot-clé.' : 'Aucun GN à venir pour l’instant.'}</p>`}
     ${past.length ? `<h3 class="sub">GN passés</h3><div class="exgrid">${past.map(card).join('')}</div>` : ''}`;
 }
 
+// Petit formulaire d'ajout de la fiche GN : envoie ses champs, puis recharge la fiche.
+const addForm = (form, path) => onSubmit(form, async () => { await api(path, 'POST', formData(form)); toast('Ajouté'); await renderLarp(curLarp.id); });
+
 async function renderLarp(id) {
   const [l] = await Promise.all([api('/larps/' + id), loadPlaces()]);
   curLarp = l;
   const group = s => l.participants.filter(p => p.status === s);
-  const people = list => list.map(p => `<span>${avatar(p)}${esc(p.name)}${lvl(p.level)}</span>`).join('');
   const lend = l.gear.filter(g => g.kind === 'lend'), need = l.gear.filter(g => g.kind === 'need');
   const gearList = list => list.length ? `<ul class="gear">${list.map(g => `<li>${esc(g.description)} — <b>${esc(g.name)}</b>
       ${g.user_id === me.id || canEdit() ? `<button class="icon" data-delgear="${g.id}" aria-label="Retirer l’annonce">×</button>` : ''}</li>`).join('')}</ul>`
@@ -685,8 +709,7 @@ async function renderLarp(id) {
       ${l.tags ? `<span>Mots-clés : ${esc(l.tags)}</span>` : ''}</div>
     ${canEdit() ? '<div class="acts"><button class="btn" id="gn-edit">Modifier</button><button class="btn alt" id="gn-train">+ Entraînement de préparation</button></div>' : ''}
     <h3>Ma participation</h3>
-    <div class="seg" role="group" aria-label="Ma participation">${[['', 'Pas concerné'], ...Object.entries(PART)].map(([k, v]) =>
-      `<button class="${(l.my_status || '') === k ? 'on' : ''}" data-part="${k}" aria-pressed="${(l.my_status || '') === k}">${v}</button>`).join('')}</div>
+    <div class="seg" role="group" aria-label="Ma participation">${segment([['', 'Pas concerné'], ...Object.entries(PART)], l.my_status || '', 'data-part')}</div>
     ${l.description ? `<div class="md exbody">${md(l.description)}</div>` : ''}
     ${placeCard(l)}
     <h3>Participants · ${l.participants.length}</h3>
@@ -713,23 +736,16 @@ async function renderLarp(id) {
     <div class="grid2"><div><p class="grp">À prêter</p>${gearList(lend)}</div><div><p class="grp">Recherché</p>${gearList(need)}</div></div>
     <form id="gf" class="inline-form"><label>Je<select name="kind"><option value="lend">prête</option><option value="need">cherche</option></select></label>
       <label>Matériel<input name="description" maxlength="200" required placeholder="Bouclier rond, cape, épée longue…"></label><button class="btn small">Ajouter</button></form>
-    ${l.history ? `<h3>Historique</h3><div class="hist">${l.history.map(h =>
-      `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}</div>`).join('') || 'Aucune modification.'}</div>` : ''}
+    ${historySection(l.history)}
   </div>`;
-  const send = (form, path) => form.onsubmit = async e => {
-    e.preventDefault();
-    try { await api(path, { method: 'POST', body: Object.fromEntries(new FormData(form)) }); toast('Ajouté'); await renderLarp(id); }
-    catch (err) { toast(err.message); }
-  };
-  send($('#cf'), `/larps/${id}/carpools`);
-  send($('#gf'), `/larps/${id}/gear`);
+  addForm($('#cf'), `/larps/${id}/carpools`);
+  addForm($('#gf'), `/larps/${id}/gear`);
   if (l.manage) bindGroupForms(l);
 }
 
 // ---------- groupes d'un GN ----------
 const GMODE = { referent: 'Référents seulement', join: 'Chacun choisit son groupe', open: 'Tout le monde' };
 const gcount = g => g.members.length + (g.leader_name ? 1 : 0);   // un chef saisi en texte compte comme une personne
-const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
 
 function groupsHtml(l) {
   // Groupes réservés aux participants confirmés.
@@ -738,7 +754,7 @@ function groupsHtml(l) {
   const confirmed = l.my_status === 'confirmed';
   const mine = l.groups.find(g => g.members.some(m => m.id === me.id));
   const moveTo = (p, gid) => `<select class="gmove" aria-label="Déplacer ${esc(p.name)} vers un groupe" ${p.id ? `data-user="${esc(p.id)}"` : `data-entry="${p.entry_id}"`}>
-      <option value="">${p.id ? 'Sans groupe' : 'Retirer'}</option>${l.groups.map(g => `<option value="${g.id}" ${g.id === gid ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`;
+      <option value="">${p.id ? 'Sans groupe' : 'Retirer'}</option>${options(l.groups.map(g => [g.id, g.name]), gid)}</select>`;
   const chip = (p, g) => `<span class="gp" ${l.manage ? `draggable="true" ${p.id ? `data-user="${esc(p.id)}"` : `data-entry="${p.entry_id}"`}` : ''}>
       ${p.id ? avatar(p) : '<span class="av hand" aria-hidden="true">✎</span>'}<span class="gpn">${esc(p.name)}${p.id && p.id === g?.leader_id ? ' <b class="chief" title="Chef de groupe">chef</b>' : ''}${lvl(p.level)}</span>
       ${l.manage && l.groups.length ? moveTo(p, g?.id) : ''}</span>`;
@@ -766,8 +782,7 @@ function groupsHtml(l) {
       <button class="btn small" data-part="confirmed">Confirmer ma présence</button></div>` : '';
   return `<h3>Groupes · ${l.groups.length}</h3>
     ${ask}
-    ${canEdit() ? `<div class="seg gmode" role="group" aria-label="Qui organise les groupes">${Object.entries(GMODE).map(([k, v]) =>
-      `<button class="${l.group_mode === k ? 'on' : ''}" data-gmode="${k}" aria-pressed="${l.group_mode === k}">${v}</button>`).join('')}</div>` : ''}
+    ${canEdit() ? `<div class="seg gmode" role="group" aria-label="Qui organise les groupes">${segment(Object.entries(GMODE), l.group_mode, 'data-gmode')}</div>` : ''}
     ${hint ? `<p class="muted">${hint}</p>` : ''}
     ${l.groups.length ? `<div class="groups">${l.groups.map(card).join('')}</div>
       ${loose.length ? `<div class="gloose" data-drop=""><p class="grp">Sans groupe · ${loose.length}</p><div class="gpeople">${loose.map(p => chip(p, null)).join('')}</div></div>` : ''}` : ''}
@@ -781,27 +796,20 @@ function groupsHtml(l) {
 }
 
 async function placeInGroup(key, gid) {
-  await api(`/larps/${curLarp.id}/placement`, { method: 'PUT', body: { ...key, group_id: gid || null } });
+  await api(`/larps/${curLarp.id}/placement`, 'PUT', { ...key, group_id: gid || null });
   await renderLarp(curLarp.id);
 }
 
 function bindGroupForms(l) {
   const f = $('#grpf');
-  f.onsubmit = async e => {
-    e.preventDefault();
+  onSubmit(f, async () => {
     const name = f.leader.value.trim(), u = name && l.users.find(x => x.name.toLowerCase() === name.toLowerCase());   // ponytail: homonymes → premier membre trouvé
     const body = { name: f.name.value, description: f.description.value, leader_id: u?.id || null, leader_name: u ? '' : name };
-    try {
-      await api(`/larps/${l.id}/groups${f.gid.value ? '/' + f.gid.value : ''}`, { method: f.gid.value ? 'PUT' : 'POST', body });
-      toast(f.gid.value ? 'Groupe enregistré' : 'Groupe créé'); await renderLarp(l.id);
-    } catch (err) { toast(err.message); }
-  };
+    await api(`/larps/${l.id}/groups${f.gid.value ? '/' + f.gid.value : ''}`, f.gid.value ? 'PUT' : 'POST', body);
+    toast(f.gid.value ? 'Groupe enregistré' : 'Groupe créé'); await renderLarp(l.id);
+  });
   $('#grpx').onclick = () => { f.reset(); f.gid.value = ''; $('#grpt').textContent = 'Nouveau groupe'; f.querySelector('.btn').textContent = 'Créer le groupe'; $('#grpx').hidden = true; };
-  for (const a of document.querySelectorAll('.gadd')) a.onsubmit = async e => {
-    e.preventDefault();
-    try { await api(`/larps/${l.id}/groups/${a.dataset.gadd}/people`, { method: 'POST', body: { name: a.name.value } }); toast('Ajouté'); await renderLarp(l.id); }
-    catch (err) { toast(err.message); }
-  };
+  for (const a of document.querySelectorAll('.gadd')) addForm(a, `/larps/${l.id}/groups/${a.dataset.gadd}/people`);
 }
 
 function editGroup(gid) {
@@ -830,7 +838,7 @@ document.addEventListener('drop', async e => {
   const z = e.target.closest?.('[data-drop]');
   if (!z) return;
   e.preventDefault(); z.classList.remove('over');
-  try { await placeInGroup(JSON.parse(e.dataTransfer.getData('text/plain')), z.dataset.drop); } catch (err) { toast(err.message); }
+  await attempt(placeInGroup(JSON.parse(e.dataTransfer.getData('text/plain')), z.dataset.drop));
 });
 
 async function larpForm(l) {
@@ -852,18 +860,21 @@ async function larpForm(l) {
       <div class="acts"><button class="btn">${l ? 'Enregistrer' : 'Créer le GN'}</button></div>
     </form></div>`;
   drawPlacePreview($('.placepick'));
-  $('#lf2').onsubmit = async e => {
-    e.preventDefault();
-    try {
-      const saved = await api(l ? '/larps/' + l.id : '/larps', { method: l ? 'PUT' : 'POST', body: { ...Object.fromEntries(new FormData(e.target)), lock_token: lock?.token } });
-      lock = null;   // libéré par le serveur
-      toast(l ? 'GN enregistré' : 'GN créé');
-      if (location.hash === '#gn-' + saved.id) await renderLarp(saved.id); else location.hash = 'gn-' + saved.id;
-    } catch (err) { $('#lerr').textContent = err.message; }
-  };
+  onSubmit($('#lf2'), async form => {
+    const saved = await api(l ? '/larps/' + l.id : '/larps', l ? 'PUT' : 'POST', { ...formData(form), lock_token: lock?.token });
+    lock = null;   // libéré par le serveur
+    toast(l ? 'GN enregistré' : 'GN créé');
+    await go('gn-' + saved.id);
+  });
 }
 
 // ---------- historique ----------
+// Objets du journal qui ont une page : [adresse, nom par défaut].
+const HIST_PAGE = { 'entraînement': ['entrainement', 'Entraînement'], avis: ['entrainement', 'Entraînement'], exercice: ['exercice', 'Exercice'], gn: ['gn', 'GN'] };
+function histObject({ object_type, object_id, label }) {
+  const [page, name] = HIST_PAGE[object_type] || [];
+  return page ? `<a href="#${page}-${esc(object_id)}">${esc(label || `${name} ${object_id}`)}</a>` : esc(label || object_id);
+}
 async function renderHistory() {
   const q = new URLSearchParams({ tz: -new Date().getTimezoneOffset() });
   if (histType) q.set('type', histType);
@@ -878,14 +889,11 @@ async function renderHistory() {
         <button class="rnd" data-hday="${esc(days[i + 1] || '')}" ${days[i + 1] ? '' : 'disabled'} aria-label="Jour précédent">‹</button>
         <button class="rnd" data-hday="${esc(days[i - 1] || '')}" ${i > 0 ? '' : 'disabled'} aria-label="Jour suivant">›</button>
       </div>` : ''}</div>
-    <div class="tools"><label>Objet<select id="htype">${[['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['gn', 'GN'], ['avis', 'Avis'], ['arme', 'Armes'], ['lieu', 'Lieux']]
-      .map(([v, l]) => `<option value="${v}" ${v === histType ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      ${days.length ? `<label>Jour<select id="hday">${days.map(d => `<option value="${d}" ${d === day ? 'selected' : ''}>${new Date(d + 'T12:00').toLocaleDateString('fr-FR')}</option>`).join('')}</select></label>` : ''}</div>
+    <div class="tools"><label>Objet<select id="htype">${options([['', 'Tout'], ['entraînement', 'Entraînements'], ['exercice', 'Exercices'], ['profil', 'Profils'], ['gn', 'GN'], ['avis', 'Avis'], ['arme', 'Armes'], ['lieu', 'Lieux'], ['réglage', 'Réglages']], histType)}</select></label>
+      ${days.length ? `<label>Jour<select id="hday">${options(days.map(d => [d, new Date(d + 'T12:00').toLocaleDateString('fr-FR')]), day)}</select></label>` : ''}</div>
     ${rows.length ? `<div class="scroll"><table><thead><tr><th>Date</th><th>Auteur</th><th>Objet</th><th>Champ</th><th>Changement</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${when(r.at)}</td><td>${esc(r.actor)}</td>
-        <td>${r.object_type === 'entraînement' || r.object_type === 'avis' ? `<a href="#entrainement-${esc(r.object_id)}">${esc(r.label || 'Entraînement ' + r.object_id)}</a>`
-          : r.object_type === 'exercice' ? `<a href="#exercice-${esc(r.object_id)}">${esc(r.label || 'Exercice ' + r.object_id)}</a>`
-          : r.object_type === 'gn' ? `<a href="#gn-${esc(r.object_id)}">${esc(r.label || 'GN ' + r.object_id)}</a>` : esc(r.label || r.object_id)}</td>
+        <td>${histObject(r)}</td>
         <td>${esc(r.field)}</td><td class="chg">${change(r.before, r.after)}${r.comment ? `<br><i>${esc(r.comment)}</i>` : ''}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="empty">Aucune modification enregistrée.</p>'}</div>`;
 }
@@ -915,7 +923,7 @@ async function renderMembers(editPlace = null) {
     ${users.map(u => `<tr><td><a class="people" href="#membre-${esc(u.id)}"><span>${avatar(u)}${esc(u.name)}</span></a></td>
       <td>${u.level ? `Niveau ${u.level}` : '<span class="muted">Non évalué</span>'}</td>
       <td>${me.role === 'admin' ? `<select data-role="${esc(u.id)}" aria-label="Rôle de ${esc(u.name)}" ${u.id === me.id ? 'disabled' : ''}>
-        ${Object.entries(ROLE).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ROLE[u.role]}</td></tr>`).join('')}
+        ${options(Object.entries(ROLE), u.role)}</select>` : ROLE[u.role]}</td></tr>`).join('')}
     </tbody></table></div>
     ${me.role === 'admin' ? `<h3>Bot Discord</h3>
     <p class="muted">Salon où le bot annonce les entraînements à 7 jours. Les annonces déjà publiées restent dans leur salon.</p>
@@ -931,16 +939,12 @@ async function renderMembers(editPlace = null) {
     <p class="muted">Proposés dans le champ « Lieu » des entraînements et des GN ; la fiche affiche alors l’adresse, les informations et le plan. Renommer un lieu met à jour les évènements qui l’utilisent.</p>
     <div class="places">${places.map(p => p.id === editPlace ? placeForm(p) : placeView(p)).join('')}${placeForm(null)}</div>
   </div>`;
-  $('#wf').onsubmit = async e => {
-    e.preventDefault();
-    try { await api('/weapons', { method: 'POST', body: { name: e.target.name.value } }); toast('Arme ajoutée'); await renderMembers(); }
-    catch (err) { toast(err.message); }
-  };
+  onSubmit($('#wf'), async form => { await api('/weapons', 'POST', formData(form)); toast('Arme ajoutée'); await renderMembers(); });
   if (me.role === 'admin') { renderBotChannel(); renderCalendar(); }
 }
 
 const calState = c => !c.ready ? 'Non configuré : il manque les secrets GOOGLE_SERVICE_ACCOUNT et GOOGLE_CALENDAR_ID (voir le README).'
-  : c.pending ? `${c.pending} séance${c.pending > 1 ? 's' : ''} à copier dans l’agenda.` : 'Agenda à jour.';
+  : c.pending ? `${plural(c.pending, 'séance')} à copier dans l’agenda.` : 'Agenda à jour.';
 async function renderCalendar(c) {
   const box = $('#gcal');
   try {
@@ -959,7 +963,7 @@ async function renderBotChannel() {
     box.innerHTML = `<label>Salon des annonces<select id="botchansel" style="max-width:360px">
       ${current && !channels.some(c => c.id === current) ? '<option value="" selected disabled>Salon actuel introuvable : choisis-en un</option>' : ''}
       ${!current ? '<option value="" selected disabled>Aucun salon choisi</option>' : ''}
-      ${channels.map(c => `<option value="${esc(c.id)}" ${c.id === current ? 'selected' : ''}>#${esc(c.name)}${c.category ? ` · ${esc(c.category)}` : ''}</option>`).join('')}
+      ${options(channels.map(c => [c.id, `#${c.name}${c.category ? ` · ${c.category}` : ''}`]), current)}
     </select></label>`;
   } catch (err) { box.textContent = err.message; }
 }
@@ -1011,34 +1015,29 @@ async function renderProfile(id) {
     <div class="seal"><b>${u.level || '–'}</b><div><h2 class="extitle">${esc(u.name)}</h2>
       ${u.level ? `Niveau ${u.level} · ${esc(LEVEL[u.level - 1])}` : 'Niveau pas encore évalué par un référent.'} <a href="#niveaux">Voir les niveaux</a></div></div>
     ${edit ? `<form id="lf" class="lvform"><label>Niveau<select name="level"><option value="">Non évalué</option>
-        ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${u.level === n ? 'selected' : ''}>Niveau ${n}</option>`).join('')}</select></label>
+        ${options(LEVELS.map(([n]) => [n, `Niveau ${n}`]), u.level)}</select></label>
       <label>Commentaire (facultatif)<input name="comment" maxlength="500" placeholder="Ex. validé lors de l’entraînement du 5 janvier"></label>
       <button class="btn">Enregistrer le niveau</button></form>` : ''}
     <h3>Maîtrises d’arme</h3>
     ${unlocked ? `<div class="masteries" data-uid="${esc(u.id)}">${weapons.map(w => {
         const t = tierOf(w.id);
         return `<div class="ms"><span>${esc(w.name)}</span>${edit
-          ? `<select data-mastery="${w.id}" aria-label="Maîtrise ${esc(w.name)}">${TIER.map((l, i) => `<option value="${i}" ${t === i ? 'selected' : ''}>${TIER_ICON[i]}  ${l}</option>`).join('')}</select>`
+          ? `<select data-mastery="${w.id}" aria-label="Maîtrise ${esc(w.name)}">${options(TIER.map((l, i) => [i, `${TIER_ICON[i]}  ${l}`]), t)}</select>`
           : `<span class="tier t${t}" title="${TIER[t]}" role="img" aria-label="${TIER[t]}">${TIER_ICON[t]}</span>`}</div>`;
       }).join('')}</div>${edit ? '<p class="muted">Un commentaire saisi ci-dessus accompagne aussi le prochain changement de maîtrise.</p>' : ''}`
       : '<p class="muted">Les maîtrises d’arme se débloquent au niveau 3.</p>'}
     <h3>Entraînements suivis</h3>
-    ${u.trainings.length ? `<ul class="used">${u.trainings.map(t => `<li><a href="#entrainement-${t.id}">${esc(t.title)}</a> — ${longDate(t.date)}</li>`).join('')}</ul>`
+    ${u.trainings.length ? trainingList(u.trainings)
       : '<p class="muted">Aucune inscription pour l’instant.</p>'}
     ${own ? `<h3>Discord</h3><div class="checks"><label><input type="checkbox" id="fbdm" ${u.feedback_dm ? 'checked' : ''}>
       Me demander mon avis le soir des entraînements où je suis inscrit</label></div>` : ''}
     <h3>Historique du profil</h3>
-    <div class="hist">${u.history.map(h => `<div>${when(h.at)} — <b>${esc(h.actor)}</b> · ${esc(h.field)} : ${change(h.before, h.after)}${h.comment ? ` — <i>${esc(h.comment)}</i>` : ''}</div>`).join('')
-      || 'Aucun changement pour l’instant.'}</div>
+    ${historyList(u.history, 'Aucun changement pour l’instant.')}
   </div>`;
-  const lf = $('#lf');
-  if (lf) lf.onsubmit = async e => {
-    e.preventDefault();
-    try {
-      await api(`/users/${encodeURIComponent(id)}/level`, { method: 'PUT', body: { level: lf.level.value, comment: lf.comment.value } });
-      toast('Niveau enregistré'); await renderProfile(id);
-    } catch (err) { toast(err.message); }
-  };
+  onSubmit($('#lf'), async form => {
+    await api(`/users/${encodeURIComponent(id)}/level`, 'PUT', formData(form));
+    toast('Niveau enregistré'); await renderProfile(id);
+  });
 }
 
 // ---------- évènements ----------
@@ -1064,15 +1063,13 @@ document.addEventListener('click', async e => {
     }
     if (el.id === 'new-t') return await editForm(null);
     if (el.id === 'new-s') return await editForm(null, true);
-    // Verrou d'abord, puis relecture : le formulaire part de la version à jour.
-    if (el.id === 'edit') { const id = cur.id; await takeLock('training', id); return await editForm(await api('/trainings/' + id)); }
+    if (el.id === 'edit') return await editForm(await lockAndLoad('training', '/trainings', cur.id));
     if (el.id === 'toggle-cancel') {
       el.disabled = true;
       const id = cur.id;
-      await takeLock('training', id);
       try {
-        const t = await api('/trainings/' + id);
-        await api('/trainings/' + id, { method: 'PUT', body: payload(t, { cancelled: !t.cancelled, lock_token: lock.token }) });
+        const t = await lockAndLoad('training', '/trainings', id);
+        await api('/trainings/' + id, 'PUT', { ...t, leads: t.leads.map(l => l.id), cancelled: !t.cancelled, lock_token: lock.token });
         lock = null;
       } finally { releaseLock(); }
       await renderPlanning(); await showTraining(id);
@@ -1080,7 +1077,7 @@ document.addEventListener('click', async e => {
     }
     if (el.id === 'del-t') {
       if (!await ask('Supprimer définitivement cette séance ? Son annonce Discord est supprimée aussi.')) return;
-      await api('/trainings/' + cur.id, { method: 'DELETE', body: {} });
+      await api('/trainings/' + cur.id, 'DELETE');
       closeSheet();
       await renderPlanning();
       return toast('Séance supprimée');
@@ -1089,33 +1086,32 @@ document.addEventListener('click', async e => {
     const item = el.closest('.pitem');
     if (item && (el.dataset.mv || el.hasAttribute('data-rm'))) {
       const i = Number(item.dataset.i);
-      if (el.hasAttribute('data-rm')) prog.splice(i, 1);
-      else { const j = i + Number(el.dataset.mv); if (j < 0 || j >= prog.length) return; [prog[i], prog[j]] = [prog[j], prog[i]]; }
+      if (el.dataset.mv) moveItem(prog, i, Number(el.dataset.mv)); else prog.splice(i, 1);
       return drawProg();
     }
     if (el.dataset.reg) {
       el.disabled = true;
       const going = !!el.dataset.going;
-      await api(`/trainings/${el.dataset.reg}/registration`, { method: 'POST', body: { going } });
+      await api(`/trainings/${el.dataset.reg}/registration`, 'POST', { going });
       toast(going ? 'Inscription enregistrée' : 'Désinscription enregistrée');
       await renderPlanning();
       if (cur?.id === Number(el.dataset.reg)) await showTraining(cur.id);
       return;
     }
     if (el.id === 'new-gn') return await larpForm(null);
-    if (el.id === 'gn-edit') { const id = curLarp.id; await takeLock('larp', id); return await larpForm(await api('/larps/' + id)); }
+    if (el.id === 'gn-edit') return await larpForm(await lockAndLoad('larp', '/larps', curLarp.id));
     if (el.id === 'gn-train') return await editForm({ larp_id: curLarp.id, title: `Préparation ${curLarp.name}`.slice(0, 120), theme: 'Préparation GN' });
     if (el.dataset.part !== undefined) {
-      await api(`/larps/${curLarp.id}/participation`, { method: 'PUT', body: { status: el.dataset.part } });
+      await api(`/larps/${curLarp.id}/participation`, 'PUT', { status: el.dataset.part });
       toast('Participation enregistrée'); return await renderLarp(curLarp.id);
     }
     if (el.dataset.seat) {
       el.disabled = true;
-      await api(`/carpools/${el.dataset.seat}/seat`, { method: 'POST', body: { going: !!el.dataset.going } });
+      await api(`/carpools/${el.dataset.seat}/seat`, 'POST', { going: !!el.dataset.going });
       return await renderLarp(curLarp.id);
     }
     if (el.dataset.gmode) {
-      await api(`/larps/${curLarp.id}/group-mode`, { method: 'PUT', body: { mode: el.dataset.gmode } });
+      await api(`/larps/${curLarp.id}/group-mode`, 'PUT', { mode: el.dataset.gmode });
       toast('Mode des groupes enregistré'); return await renderLarp(curLarp.id);
     }
     if (el.dataset.gjoin !== undefined) { el.disabled = true; await placeInGroup({ user_id: me.id }, el.dataset.gjoin); return toast(el.dataset.gjoin ? 'Groupe rejoint' : 'Groupe quitté'); }
@@ -1123,9 +1119,9 @@ document.addEventListener('click', async e => {
     if (el.dataset.gdel) {
       const g = curLarp.groups.find(x => x.id === Number(el.dataset.gdel));
       if (!await ask(`Supprimer le groupe « ${g.name} » ? Ses membres repassent sans groupe, les personnes hors site sont retirées.`)) return;
-      await api(`/larps/${curLarp.id}/groups/${g.id}`, { method: 'DELETE', body: {} }); toast('Groupe supprimé'); return await renderLarp(curLarp.id);
+      await api(`/larps/${curLarp.id}/groups/${g.id}`, 'DELETE'); toast('Groupe supprimé'); return await renderLarp(curLarp.id);
     }
-    if (el.dataset.delcar) { await api('/carpools/' + el.dataset.delcar, { method: 'DELETE', body: {} }); toast('Covoiturage retiré'); return await renderLarp(curLarp.id); }
+    if (el.dataset.delcar) { await api('/carpools/' + el.dataset.delcar, 'DELETE'); toast('Covoiturage retiré'); return await renderLarp(curLarp.id); }
     // Verrou d'abord, puis relecture de la liste : le lieu s'ouvre dans sa version à jour.
     if (el.dataset.editplace) {
       const id = Number(el.dataset.editplace);
@@ -1135,24 +1131,24 @@ document.addEventListener('click', async e => {
     if (el.hasAttribute('data-placecancel')) return await renderMembers();
     if (el.dataset.delplace) {
       if (!await ask('Supprimer ce lieu ? Les évènements gardent son nom, sans le plan.')) return;
-      places = await api('/places/' + el.dataset.delplace, { method: 'DELETE', body: {} }); toast('Lieu supprimé'); return await renderMembers();
+      places = await api('/places/' + el.dataset.delplace, 'DELETE'); toast('Lieu supprimé'); return await renderMembers();
     }
-    if (el.dataset.delgear) { await api('/gear/' + el.dataset.delgear, { method: 'DELETE', body: {} }); toast('Annonce retirée'); return await renderLarp(curLarp.id); }
-    if (el.dataset.go) return location.hash === '#' + el.dataset.go ? route() : void (location.hash = el.dataset.go);
+    if (el.dataset.delgear) { await api('/gear/' + el.dataset.delgear, 'DELETE'); toast('Annonce retirée'); return await renderLarp(curLarp.id); }
+    if (el.dataset.go) return go(el.dataset.go);
     if (el.id === 'new-ex') { await loadCats(); return exerciseForm(null); }
     if (el.id === 'ex-del') {
       if (!await ask('Supprimer définitivement cette fiche ? Les programmes qui la citent gardent son nom, sans le lien.')) return;
-      await api('/exercises/' + curEx.id, { method: 'DELETE', body: {} });
+      await api('/exercises/' + curEx.id, 'DELETE');
       toast('Fiche supprimée');
       return void (location.hash = 'exercices');
     }
     if (el.id === 'ex-edit') {
-      const id = curEx.id; exercises ??= await api('/exercises'); await loadCats();
-      await takeLock('exercise', id); return exerciseForm(await api('/exercises/' + id));
+      await loadCats();
+      return exerciseForm(await lockAndLoad('exercise', '/exercises', curEx.id));
     }
     if (el.dataset.status) {
       el.disabled = true;
-      await api(`/exercises/${curEx.id}/status`, { method: 'POST', body: { status: el.dataset.status } });
+      await api(`/exercises/${curEx.id}/status`, 'POST', { status: el.dataset.status });
       toast('Fiche validée, l’auteur est prévenu');
       return await renderExercise(curEx.id);
     }
@@ -1167,47 +1163,38 @@ document.addEventListener('click', async e => {
     const bitem = el.closest('.bitem');
     if (bitem && (el.dataset.bmv || el.hasAttribute('data-brm'))) {
       const i = Number(bitem.dataset.i);
-      if (el.hasAttribute('data-brm')) blocks.splice(i, 1);
-      else { const j = i + Number(el.dataset.bmv); if (j < 0 || j >= blocks.length) return; [blocks[i], blocks[j]] = [blocks[j], blocks[i]]; }
+      if (el.dataset.bmv) moveItem(blocks, i, Number(el.dataset.bmv)); else blocks.splice(i, 1);
       return drawBlocks();
     }
     if (el.id === 'gcal-sync') {
       el.disabled = true;
       let c;
-      do { c = await api('/calendar/sync', { method: 'POST', body: {} }); $('#gcal span').textContent = calState(c); }
+      do { c = await api('/calendar/sync', 'POST'); $('#gcal span').textContent = calState(c); }
       while (c.pending && $('#gcal-sync'));   // un lot par appel ; s'arrête si on quitte la page
       toast('Agenda Google à jour'); return renderCalendar(c);
     }
-    if (el.id === 'logout') { await api('/auth/logout', { method: 'POST', body: {} }); me = null; return renderLogin(); }
+    if (el.id === 'logout') { await api('/auth/logout', 'POST'); me = null; return renderLogin(); }
   } catch (err) { toast(err.message); el.disabled = false; }
 });
 
-document.addEventListener('submit', async e => {
-  const f = e.target.closest('.fbf, .fbe');
-  if (!f) return;
-  e.preventDefault();
-  const b = f.querySelector('button');
-  b.disabled = true;
-  try {
-    if (f.dataset.id) await api('/feedback/' + f.dataset.id, { method: 'PUT', body: { text: f.text.value } });
-    else await api(`/trainings/${cur.id}/feedback`, { method: 'POST', body: { member: f.dataset.member, text: f.text.value } });
-    toast(f.dataset.id ? 'Message modifié' : f.dataset.member === me.id ? 'Merci, c’est transmis aux référents' : 'Réponse envoyée');
-    await refreshTraining();
-  } catch (err) { toast(err.message); b.disabled = false; }
-});
-
-document.addEventListener('submit', async e => {
-  const f = e.target.closest('.placef');
-  if (!f) return;
-  e.preventDefault();
+// Formulaires présents en plusieurs exemplaires : avis et lieux.
+async function sendFeedback(f) {
+  if (f.dataset.id) await api('/feedback/' + f.dataset.id, 'PUT', { text: f.text.value });
+  else await api(`/trainings/${cur.id}/feedback`, 'POST', { member: f.dataset.member, text: f.text.value });
+  toast(f.dataset.id ? 'Message modifié' : f.dataset.member === me.id ? 'Merci, c’est transmis aux référents' : 'Réponse envoyée');
+  await refreshTraining();
+}
+async function savePlace(f) {
   const id = f.dataset.place;
-  try {
-    places = await api('/places' + (id ? '/' + id : ''), { method: id ? 'PUT' : 'POST', body: { ...Object.fromEntries(new FormData(f)), lock_token: id ? lock?.token : undefined } });
-    if (id) lock = null;   // libéré par le serveur
-    const p = places.find(x => x.name === f.name.value.trim());
-    toast(p && p.address && p.lat == null ? 'Lieu enregistré, mais adresse introuvable sur le plan' : id ? 'Lieu enregistré' : 'Lieu ajouté');
-    await renderMembers();
-  } catch (err) { toast(err.message); }
+  places = await api('/places' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', { ...formData(f), lock_token: id ? lock?.token : undefined });
+  if (id) lock = null;   // libéré par le serveur
+  const p = places.find(x => x.name === f.name.value.trim());
+  toast(p && p.address && p.lat == null ? 'Lieu enregistré, mais adresse introuvable sur le plan' : id ? 'Lieu enregistré' : 'Lieu ajouté');
+  await renderMembers();
+}
+document.addEventListener('submit', e => {
+  const action = e.target.matches('.fbf, .fbe') ? sendFeedback : e.target.matches('.placef') ? savePlace : null;
+  if (action) { e.preventDefault(); submitting(e.target, action); }
 });
 
 // Mots-clés « a, b, c » : chaque suggestion complète le mot en cours, sans reprendre ceux déjà saisis.
@@ -1223,7 +1210,7 @@ document.addEventListener('focusin', e => { if (e.target.dataset.tags !== undefi
 
 document.addEventListener('input', e => {
   if (e.target.dataset.tags !== undefined) fillTags(e.target);
-  const pick =e.target.name === 'place' && e.target.closest('.placepick');
+  const pick = e.target.name === 'place' && e.target.closest('.placepick');
   if (pick) {
     // Texte modifié à la main : les coordonnées de la suggestion précédente ne valent plus.
     pick.querySelector('[name=lat]').value = pick.querySelector('[name=lon]').value = '';
@@ -1247,42 +1234,26 @@ document.addEventListener('input', e => {
 });
 
 document.addEventListener('change', async e => {
-  if (e.target.id === 'fbdm') {
-    try { await api(`/users/${encodeURIComponent(me.id)}/feedback-dm`, { method: 'PUT', body: { on: e.target.checked } }); toast('Réglage enregistré'); }
-    catch (err) { toast(err.message); e.target.checked = !e.target.checked; }
-    return;
-  }
-  if (e.target.id === 'imgfile' && e.target.files[0]) { await uploadImage(e.target.files[0]); e.target.value = ''; return; }
-  if (e.target.dataset.mastery) {
-    const id = e.target.closest('[data-uid]').dataset.uid;
-    try {
-      await api(`/users/${encodeURIComponent(id)}/masteries/${e.target.dataset.mastery}`, { method: 'PUT', body: { tier: Number(e.target.value), comment: $('#lf')?.comment.value } });
-      toast('Maîtrise enregistrée');
-    } catch (err) { toast(err.message); }
-    return renderProfile(id);
-  }
-  if (e.target.dataset.weapon) {
-    try { await api('/weapons/' + e.target.dataset.weapon, { method: 'PUT', body: { name: e.target.value } }); toast('Arme renommée'); }
-    catch (err) { toast(err.message); }
-    return renderMembers();
-  }
-  if (e.target.classList.contains('gmove')) {
-    const d = e.target.dataset;
-    try { await placeInGroup(d.user ? { user_id: d.user } : { entry_id: Number(d.entry) }, e.target.value); } catch (err) { toast(err.message); }
-    return;
-  }
-  if (e.target.id === 'botchansel') {
-    try { await api('/discord/channel', { method: 'PUT', body: { channel: e.target.value } }); toast('Salon des annonces mis à jour'); }
-    catch (err) { toast(err.message); }
-    return renderBotChannel();
-  }
-  if (e.target.id === 'hday') { histDay = e.target.value; return renderHistory().catch(err => toast(err.message)); }
-  if (e.target.id === 'htype') { histType = e.target.value; histDay = ''; return renderHistory().catch(err => toast(err.message)); }
-  const id = e.target.dataset.role;
-  if (id) {
-    try { await api(`/users/${encodeURIComponent(id)}/role`, { method: 'PUT', body: { role: e.target.value } }); toast('Rôle mis à jour'); }
-    catch (err) { toast(err.message); await renderMembers(); }
-  }
+  const el = e.target, d = el.dataset;
+  if (el.id === 'fbdm') {
+    if (!await attempt(api(`/users/${encodeURIComponent(me.id)}/feedback-dm`, 'PUT', { on: el.checked }), 'Réglage enregistré')) el.checked = !el.checked;
+  } else if (el.id === 'imgfile' && el.files[0]) {
+    await uploadImage(el.files[0]); el.value = '';
+  } else if (d.mastery) {
+    const id = el.closest('[data-uid]').dataset.uid;
+    await attempt(api(`/users/${encodeURIComponent(id)}/masteries/${d.mastery}`, 'PUT', { tier: Number(el.value), comment: $('#lf')?.comment.value }), 'Maîtrise enregistrée');
+    await attempt(renderProfile(id));
+  } else if (d.weapon) {
+    await attempt(api('/weapons/' + d.weapon, 'PUT', { name: el.value }), 'Arme renommée');
+    await attempt(renderMembers());
+  } else if (el.classList.contains('gmove')) {
+    await attempt(placeInGroup(d.user ? { user_id: d.user } : { entry_id: Number(d.entry) }, el.value));
+  } else if (el.id === 'botchansel') {
+    await attempt(api('/discord/channel', 'PUT', { channel: el.value }), 'Salon des annonces mis à jour');
+    await renderBotChannel();
+  } else if (el.id === 'hday') { histDay = el.value; await attempt(renderHistory()); }
+  else if (el.id === 'htype') { histType = el.value; histDay = ''; await attempt(renderHistory()); }
+  else if (d.role && !await attempt(api(`/users/${encodeURIComponent(d.role)}/role`, 'PUT', { role: el.value }), 'Rôle mis à jour')) await attempt(renderMembers());
 });
 
 document.addEventListener('keydown', e => {

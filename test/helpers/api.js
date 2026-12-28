@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { getPlatformProxy } from 'wrangler';
 import { onRequest } from '../../functions/api/[[path]].js';
 import { signSession } from '../../src/lib.js';
+import worker from '../../cron/worker.js';
 
 const SECRET = 'secret-de-test';
 
@@ -17,6 +18,11 @@ export async function startApi(vars = {}) {
     await db.batch(sql.split(/;\s*$/m).map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
   }
   const env = { DB: db, SESSION_SECRET: SECRET, ...vars };
+  // File des MP : lue aussitôt par le vrai code du Worker (premier essai seulement).
+  env.DM_QUEUE = { sendBatch: async list => {
+    if (list.length > 100) throw new Error('100 messages maximum par envoi');
+    await worker.queue({ messages: list.map(({ body }) => ({ body: structuredClone(body), attempts: 1, ack() {}, retry() {} })) }, env);
+  } };
 
   const user = async (id, role = 'member') => {
     await db.prepare('INSERT INTO users (id, name, role) VALUES (?, ?, ?)').bind(id, id, role).run();

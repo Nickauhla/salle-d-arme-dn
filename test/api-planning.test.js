@@ -38,6 +38,7 @@ test('API lieux : géocodage, doublons, renommage suivi, verrou', async () => {
   const renamed = (await api.call('ref', 'PUT', `/places/${g.id}`, { name: 'Gymnase Nord', address: '1 rue X, Nancy', lock_token: token })).data.find(p => p.id === g.id);
   assert.deepEqual([renamed.name, renamed.lat], ['Gymnase Nord', 48.69]);
   assert.equal((await api.call('ref', 'GET', `/trainings/${t.id}`)).data.place, 'Gymnase Nord');
+  assert.equal((await api.all('SELECT gcal_dirty FROM trainings WHERE id = ?', t.id))[0].gcal_dirty, 2);   // Google Agenda à mettre à jour
   assert.ok((await api.call('ref', 'GET', '/larps')).data.some(l => l.place === 'Gymnase Nord'));
   assert.deepEqual((await audit('lieu', g.id)).at(-1), { actor_id: 'ref', field: 'nom', before: 'Gymnase', after: 'Gymnase Nord' });
 
@@ -152,4 +153,29 @@ test('API journal global : référents seulement, filtre par type, libellés', a
   assert.equal((await api.call('ref', 'GET', '/history?day=1999-01-01')).data.day, all.day);
   const shifted = (await api.call('ref', 'GET', '/history?tz=-840')).data;
   assert.ok(shifted.rows.every(a => new Date(Date.parse(a.at.replace(' ', 'T') + 'Z') - 840 * 60000).toISOString().slice(0, 10) === shifted.day));
+});
+
+test('API : corps JSON vide ou nul refusé proprement, date impossible refusée', async () => {
+  for (const path of ['/trainings', '/series', '/larps', '/exercises', '/places'])
+    assert.equal((await api.call('ref', 'POST', path, undefined, { raw: 'null' })).status, 400, path);
+  assert.match((await training('2099-02-31')).error, /Date invalide/);
+});
+
+test('API liste : plus de 100 séances sur la période (limite de paramètres D1)', async () => {
+  const base = { title: 'S', start_time: '10:00', end_time: '11:00', leads: ['ref'] };
+  for (const weekday of [0, 1]) assert.equal((await api.call('ref', 'POST', '/series', { ...base, weekday, from: '2095-01-01', to: '2096-02-15' })).status, 201);
+  const list = await api.call('ana', 'GET', '/trainings?from=2095-01-01&to=2096-02-15');
+  assert.equal(list.status, 200);
+  assert.ok(list.data.length > 100 && list.data.every(t => t.leads[0].id === 'ref'));
+});
+
+test('API journal : un lieu y porte son nom, jamais celui d’un lieu créé après sa suppression', async () => {
+  geo = null;
+  const add = async name => (await api.call('ref', 'POST', '/places', { name })).data.find(p => p.name === name).id;
+  const a = await add('Lieu A');
+  const rows = async () => (await api.call('ref', 'GET', '/history?type=lieu')).data.rows.filter(r => r.object_id === String(a));
+  assert.equal((await rows())[0].label, 'Lieu A');
+  await api.call('ref', 'DELETE', `/places/${a}`);
+  assert.equal(await add('Lieu B'), a);   // id rendu par SQLite
+  assert.deepEqual((await rows()).slice(0, 3).map(r => r.label), ['Lieu B', null, null]);
 });

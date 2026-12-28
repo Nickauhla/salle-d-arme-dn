@@ -10,4 +10,16 @@ crons = ["0 17 * * *", "0 19,20 * * *"]
 
 [vars]
 SITE_URL = "https://salle-d-arme-dn.pages.dev"
-# Secret : CRON_SECRET (même valeur que sur le projet Pages).
+# Secrets : CRON_SECRET et DISCORD_BOT_TOKEN (mêmes valeurs que sur le projet Pages).
+
+# MP mis en file par le site. Un MP = 2 appels à Discord : 10 par paquet restent loin des 50 de l'offre gratuite.
+# Un seul paquet à la fois, pour ménager la limite de débit de Discord.
+[[queues.consumers]]
+queue = "salle-d-armes-mp"
+max_batch_size = 10
+max_retries = 3   # TRIES - 1 dans worker.js
+max_concurrency = 1
+
+# Journaux consultables dans le tableau de bord : un MP abandonné y est noté.
+[observability]
+enabled = true

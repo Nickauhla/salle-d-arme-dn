@@ -150,6 +150,17 @@ test('bot : une panne Discord ne bloque jamais le site, les annonces reprennent 
   assert.equal((await cron()).data.published, 1);   // Discord revenu : l'annonce part au passage suivant
 });
 
+test('cron : la file en panne n’arrête pas la suite, le récap repart au passage suivant', async () => {
+  const queue = api.env.DM_QUEUE;
+  await api.db.prepare("INSERT INTO notifications (user_id, text, link) VALUES (?, 'en attente', 'x')").bind(ANA).run();
+  api.env.DM_QUEUE = { sendBatch: async () => { throw new Error('file en panne'); } };
+  try {
+    const c = await cron();
+    assert.deepEqual([c.status, c.data.digests, c.data.calendar], [200, -1, 0]);
+  } finally { api.env.DM_QUEUE = queue; }
+  assert.ok((await cron()).data.digests >= 1);
+});
+
 test('récapitulatif quotidien : non lues, une fois, seulement aux comptes Discord', async () => {
   await api.db.prepare('UPDATE notifications SET sent_at = datetime(\'now\')').run();
   for (const [uid, text] of [[ANA, 'un'], [ANA, 'deux'], ['ref', 'sans Discord']]) await api.db.prepare('INSERT INTO notifications (user_id, text, link) VALUES (?, ?, ?)').bind(uid, text, 'x').run();
@@ -162,6 +173,15 @@ test('récapitulatif quotidien : non lues, une fois, seulement aux comptes Disco
   assert.equal((await api.all('SELECT count(*) AS n FROM notifications WHERE sent_at IS NULL'))[0].n, 1);   // « déjà lue » seulement
   calls = [];
   assert.equal((await cron()).data.digests, 0);
+});
+
+test('récapitulatif : de longues notifications tiennent dans un message Discord', async () => {
+  await api.db.batch(Array.from({ length: 12 }, () => api.db.prepare('INSERT INTO notifications (user_id, text, link) VALUES (?, ?, ?)').bind(BOB, 'x'.repeat(600), 'gn-1')));
+  calls = [];
+  await cron();
+  const { content } = sent('POST', `/channels/dm-${BOB}/messages`)[0].body;
+  assert.ok(content.length <= 2000, `${content.length} caractères`);
+  assert.match(content, /^12 nouvelles notifications.*https:\/\/site\.test$/s);
 });
 
 test('salon des annonces : admin seulement, salons texte rangés, journalisé', async () => {

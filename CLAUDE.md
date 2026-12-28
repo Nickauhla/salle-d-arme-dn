@@ -18,7 +18,8 @@ Cloudflare Pages + Functions + D1. HTML, CSS et JS sans framework ni build. Seul
 | `functions/api/[[path]].js` | Toute l'API `/api/*`, bot Discord, `/api/cron` |
 | `src/lib.js` | Fonctions pures testées (validation, séries, groupes…) |
 | `src/gcal.js` | Google Agenda (compte de service) |
-| `cron/` | Worker séparé qui appelle `/api/cron` chaque jour à 17 h UTC |
+| `src/discord.js` | Appels à l'API Discord (site et Worker) |
+| `cron/` | Worker séparé : appelle `/api/cron` chaque jour à 17 h UTC, envoie les MP de la file `DM_QUEUE` |
 | `migrations/` | Schéma D1, numérotées `NNNN_nom.sql` |
 | `test/` | `node --test` |
 | `discord-assets/` | Avatar et bannière du bot (`make_icons.py`) |
