@@ -126,7 +126,7 @@ Toute modification est enregistrée dans un journal unique, en ajout seul : une 
 
 Discord sert à deux choses : l’identité des membres et l’inscription depuis le serveur.
 
-- Connexion : OAuth2 Discord. Seuls les membres du serveur de l’association peuvent se connecter (vérification de l’appartenance au serveur à la connexion).
+- Connexion : OAuth2 Discord. Seuls les membres du serveur de l’association peuvent se connecter (vérification de l’appartenance au serveur à la connexion). Les autres voient une page qui les invite à rejoindre le Discord des Derniers Nés, puis à se reconnecter.
 - Profil : pseudo et avatar repris de Discord à chaque connexion ; le site ne stocke rien d’autre que l’identifiant Discord, le pseudo, l’avatar et les données du site (rôle, niveaux).
 - Publication : à la création d’un entraînement ou d’un GN, le bot poste un message dans le salon des annonces, choisi par un admin sur la page Membres (titre, date, lieu, référents, lien vers la fiche) avec les boutons « Je viens » et « Je ne viens plus ».
 - Synchronisation : un clic sur un bouton inscrit le membre sur le site ; le message est mis à jour avec le nombre d’inscrits. Une inscription faite sur le site met aussi le message à jour.

@@ -53,8 +53,13 @@ test('connexion Discord : état, refus, serveur, rôle admin', async () => {
   oauth = { token: new Response('non', { status: 401 }) };
   assert.equal((await back(state)).status, 502);
   oauth = { user: { id: BOB, username: 'bob' }, guilds: [{ id: 'autre-serveur' }] };
-  assert.equal((await back(state)).status, 403);
+  const refus = await back(state);
+  assert.equal(refus.status, 403);
+  assert.match(String(refus.data), /href="https:\/\/discord\.gg\//);   // invité à rejoindre le serveur
   assert.equal((await api.all('SELECT * FROM users WHERE id = ?', BOB)).length, 0);
+
+  oauth.guilds = { message: 'rate limited' };   // panne Discord : pas pris pour un non-membre
+  assert.equal((await back(state)).status, 502);
 
   oauth.guilds = [{ id: 'G' }];
   const ok = await back(state);

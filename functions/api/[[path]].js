@@ -84,13 +84,22 @@ function login(url, env) {
   return new Response(null, { status: 302, headers: { location: 'https://discord.com/oauth2/authorize?' + q, 'set-cookie': cookie('oauth_state', state, 600) } });
 }
 
-const page = (status, text) => new Response(
-  `<!DOCTYPE html><meta charset="utf-8"><title>Connexion</title><p style="font:18px sans-serif;padding:40px">${text}</p><p style="font:16px sans-serif;padding:0 40px"><a href="/">Retour</a></p>`,
+const DISCORD_INVITE = 'https://discord.gg/kdM9wzu4KS';   // serveur des Derniers Nés, n'expire pas
+
+const page = (status, text, actions = '<a href="/">Retour</a>') => new Response(
+  `<!DOCTYPE html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connexion · La Salle d’Armes</title>
+<link rel="icon" href="/icon-192.png"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;700&family=Cormorant+Garamond:wght@700&display=swap"><link rel="stylesheet" href="/style.css">
+<body style="display:flow-root"><main class="login">${text}${actions}</main></body></html>`,
   { status, headers: { 'content-type': 'text/html; charset=utf-8' } });
+
+const notMember = () => page(403, `<h2>Rejoins d’abord les Derniers Nés</h2>
+<p>La Salle d’Armes est réservée aux membres du Discord des Derniers Nés, et ton compte n’en fait pas encore partie. Rejoins le serveur, puis reviens te connecter.</p>`,
+`<p><a class="discord" href="${DISCORD_INVITE}" target="_blank" rel="noopener">Rejoindre le Discord</a></p>
+<a href="/api/auth/login">C’est fait, me connecter</a>`);
 
 async function callback(url, request, env) {
   const code = url.searchParams.get('code'), state = url.searchParams.get('state');
-  if (!code || !state || state !== getCookie(request, 'oauth_state')) return page(400, 'Connexion expirée ou refusée. Réessaie.');
+  if (!code || !state || state !== getCookie(request, 'oauth_state')) return page(400, '<p>Connexion expirée ou refusée. Réessaie.</p>');
 
   const tokenRes = await fetch('https://discord.com/api/oauth2/token', {
     method: 'POST',
@@ -100,15 +109,15 @@ async function callback(url, request, env) {
       grant_type: 'authorization_code', code, redirect_uri: url.origin + '/api/auth/callback',
     }),
   });
-  if (!tokenRes.ok) return page(502, 'Discord a refusé la connexion. Réessaie.');
+  if (!tokenRes.ok) return page(502, '<p>Discord a refusé la connexion. Réessaie.</p>');
   const { access_token } = await tokenRes.json();
   const auth = { authorization: 'Bearer ' + access_token };
   const [user, guilds] = await Promise.all([
     fetch('https://discord.com/api/users/@me', { headers: auth }).then(r => r.json()),
     fetch('https://discord.com/api/users/@me/guilds', { headers: auth }).then(r => r.json()),
   ]);
-  if (!user?.id) return page(502, 'Impossible de lire ton profil Discord.');
-  if (!Array.isArray(guilds) || !guilds.some(g => g.id === env.DISCORD_GUILD_ID)) return page(403, 'Ce site est réservé aux membres du serveur Discord de l’association.');
+  if (!user?.id || !Array.isArray(guilds)) return page(502, '<p>Impossible de lire ton profil Discord.</p>');
+  if (!guilds.some(g => g.id === env.DISCORD_GUILD_ID)) return notMember();
 
   await upsertUser(env, user);
   return signIn(env, user.id);
