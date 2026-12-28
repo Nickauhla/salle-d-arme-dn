@@ -6,6 +6,7 @@
     "dev": "wrangler pages dev",
     "db:init": "wrangler d1 migrations apply salle-d-armes --local",
     "db:init:prod": "wrangler d1 migrations apply salle-d-armes --remote",
+    "db:init:dev": "wrangler d1 migrations apply salle-d-armes-dev --remote --env preview",
     "test": "node --test"
   },
   "devDependencies": {

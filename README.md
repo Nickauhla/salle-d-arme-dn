@@ -65,6 +65,16 @@ Ne jamais définir `DEV_LOGIN` sur Cloudflare.
 
 Chaque push sur `main` déploie le site sur https://salle-d-arme-dn.pages.dev. Après un changement de secret, il faut un nouveau déploiement (push, ou **Réessayer le déploiement** dans le tableau de bord).
 
+### Environnement de dév en ligne (Preview)
+
+Toute branche autre que `main` est déployée en Preview, sur la base D1 `salle-d-armes-dev` (`[env.preview]` de `wrangler.toml`). La branche `dev` a une adresse fixe : https://dev.salle-d-arme-dn.pages.dev.
+
+- Migrations : `npm run db:init:dev` (dév) avant de tester, `npm run db:init:prod` au moment de fusionner dans `main`.
+- Secrets : les mêmes commandes qu'en production, avec `--env preview`. Mettre un `SESSION_SECRET` différent de la production. Sans `DISCORD_BOT_TOKEN` ni secrets Google, la Preview n'écrit ni sur Discord ni dans l'agenda.
+  `npx wrangler pages secret put SESSION_SECRET --project-name salle-d-arme-dn --env preview`
+- Discord : ajouter `https://dev.salle-d-arme-dn.pages.dev/api/auth/callback` dans **OAuth2 → Redirects**.
+- Le cron et les commandes du bot restent branchés sur la production (une seule URL d'interactions par application Discord).
+
 ### 4. Bot Discord (inscriptions et rappels)
 
 1. Portail développeur → l'application → **Bot** → **Reset Token**. Enregistrer le jeton sur Cloudflare depuis le terminal (ne pas le coller dans un chat) :

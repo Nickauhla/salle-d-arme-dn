@@ -6,3 +6,15 @@ pages_build_output_dir = "public"
 binding = "DB"
 database_name = "salle-d-armes"
 database_id = "a60d186c-99c9-4a4a-8ced-7824b16734aa"
+
+# Les bindings ne s'héritent pas : dès qu'un environnement est déclaré, chacun doit lister les siens.
+# Production = branche main. Preview = toutes les autres branches (dev → dev.salle-d-arme-dn.pages.dev).
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "salle-d-armes"
+database_id = "a60d186c-99c9-4a4a-8ced-7824b16734aa"
+
+[[env.preview.d1_databases]]
+binding = "DB"
+database_name = "salle-d-armes-dev"
+database_id = "bbe00257-dc08-4fa1-a13d-22ed473a1a63"
