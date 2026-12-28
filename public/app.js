@@ -442,6 +442,8 @@ async function editForm(t, series = false) {
         || '<span class="muted">Aucun référent nommé pour l’instant.</span>'}</div></fieldset>
       <fieldset><legend>Programme</legend><div id="pl"></div><button type="button" class="btn alt small" id="padd">+ Ajouter un bloc</button></fieldset>
       <label>Matériel à prévoir<textarea name="gear" maxlength="1000">${esc(t?.gear)}</textarea></label>
+      ${t?.series_id ? `<fieldset><legend>Série</legend><div class="checks"><label><input type="checkbox" name="apply_series">Appliquer aux autres séances à venir de la série</label></div>
+        <p class="muted">Seuls les champs que tu modifies ici sont repris. La date et le programme restent propres à chaque séance.</p></fieldset>` : ''}
       <p class="err" id="ferr" role="alert"></p>
       <div class="acts"><button class="btn">${series ? 'Créer la série' : 'Enregistrer'}</button>
         <button type="button" class="btn alt" ${t?.id ? `data-back="${t.id}"` : 'data-close'}>Fermer sans enregistrer</button></div>
@@ -473,10 +475,10 @@ async function save(form, t, series) {
     closeSheet(); await renderPlanning();
     toast(`${r.created} séances créées`);
   } else if (t?.id) {
-    await api('/trainings/' + t.id, 'PUT', { ...body, cancelled: t.cancelled, lock_token: lock?.token });
+    const r = await api('/trainings/' + t.id, 'PUT', { ...body, cancelled: t.cancelled, lock_token: lock?.token });
     lock = null;   // libéré par le serveur
     await renderPlanning(); await showTraining(t.id);
-    toast('Modifications enregistrées');
+    toast('Modifications enregistrées' + (r.series_updated ? ` · ${r.series_updated} autre${r.series_updated > 1 ? 's' : ''} séance${r.series_updated > 1 ? 's' : ''} de la série mise${r.series_updated > 1 ? 's' : ''} à jour` : ''));
   } else {
     const n = await api('/trainings', 'POST', body);
     monthStart = firstOfMonth(parse(n.date));

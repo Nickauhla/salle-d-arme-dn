@@ -468,6 +468,44 @@ async function createSeries({ env, me, body, url, bg }) {
   return json({ created: dates.length, dates }, 201);
 }
 
+// « Appliquer à la série » : reporte les champs communs modifiés sur les autres séances à venir.
+// La date, le programme et l'annulation restent propres à chaque séance.
+const SERIES_FIELDS = ['title', 'theme', 'start_time', 'end_time', 'place', 'level', 'gear', 'larp_id'];
+async function seriesStmts(env, me, old, t, leads) {
+  const changed = new Set(diff(old, t, SERIES_FIELDS).map(([f]) => f));
+  // Début et fin vont ensemble : sinon une séance aux horaires différents pourrait finir avant de commencer.
+  if (changed.has('start_time') || changed.has('end_time')) changed.add('start_time').add('end_time');
+  const newLeads = names(leads), leadsChanged = names(old.leads) !== newLeads;
+  if (!old.series_id || (!changed.size && !leadsChanged)) return { st: [], updated: [] };
+
+  const others = 't.series_id = ? AND t.id <> ? AND t.date >= ?', args = [old.series_id, old.id, parisDate()];
+  const busy = await one(env, `SELECT u.name, t.date FROM edit_locks l JOIN trainings t ON t.id = l.object_id JOIN users u ON u.id = l.user_id
+    WHERE l.object_type = 'training' AND ${others} AND l.user_id <> ? AND l.at >= ${LOCK_TTL}`, ...args, me.id);
+  if (busy) throw new Conflict(`La séance du ${busy.date.split('-').reverse().join('/')} est en cours de modification par ${busy.name} : rien n’a été enregistré. Réessaie plus tard, ou décoche l’application à la série.`);
+
+  const siblings = await attachLeads(env, await all(env, `SELECT t.*, (SELECT name FROM larps WHERE id = t.larp_id) AS larp_name FROM trainings t WHERE ${others}`, ...args));
+  const newLarp = changed.has('larp_id') && t.larp_id ? await larpName(env, t.larp_id) : null;
+  const st = [], updated = [];
+  for (const s of siblings) {
+    const log = (field, before, after) => st.push(auditStmt(env, me.id, 'entraînement', s.id, field, before, after));
+    const fields = diff(s, t, [...changed]), oldLeads = names(s.leads), swapLeads = leadsChanged && oldLeads !== newLeads;
+    if (!fields.length && !swapLeads) continue;
+    for (const [f, b, a] of fields) f === 'larp_id' ? log(LABEL[f], s.larp_name, newLarp) : log(LABEL[f], b, a);
+    if (swapLeads) {
+      log('référents', oldLeads, newLeads);
+      st.push(env.DB.prepare('DELETE FROM training_leads WHERE training_id = ?').bind(s.id), ...leadStmts(env, leads, s.id));
+    }
+    // Les coordonnées suivent le lieu. Noms de colonnes : uniquement ceux de SERIES_FIELDS.
+    const set = fields.map(([f]) => [f, t[f]]);
+    if (changed.has('place')) set.push(['lat', t.lat], ['lon', t.lon]);
+    st.push(env.DB.prepare(`UPDATE trainings SET ${set.map(([f]) => `${f} = ?, `).join('')}gcal_dirty = gcal_dirty + 1 WHERE id = ?`).bind(...set.map(([, v]) => v), s.id),
+      // Son propre verrou, ouvert dans un autre onglet, saute : cet onglet écraserait la modification.
+      env.DB.prepare("DELETE FROM edit_locks WHERE object_type = 'training' AND object_id = ?").bind(s.id));
+    updated.push(s);
+  }
+  return { st, updated };
+}
+
 async function updateTraining({ env, me, body, params: [id], url, bg }) {
   requireEdit(me);
   const old = await loadTraining(env, id);
@@ -475,6 +513,7 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
   const unlock = await checkLock(env, 'training', id, body.lock_token);
   const { t, program, leads } = await readTraining(env, body, old.program);
   t.cancelled = body.cancelled ? 1 : 0;
+  const series = body.apply_series ? await seriesStmts(env, me, old, t, leads) : { st: [], updated: [] };
 
   const st = [], log = (field, before, after) => st.push(auditStmt(env, me.id, 'entraînement', id, field, before, after));
   const shown = async (f, v) => f === 'cancelled' ? (v ? 'oui' : 'non')
@@ -497,12 +536,15 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
     st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ?, larp_id = ?, lat = ?, lon = ?,
         gcal_dirty = gcal_dirty + 1 WHERE id = ?`)
       .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.cancelled, t.larp_id, t.lat, t.lon, id));
-    await env.DB.batch([...st, unlock]);
-    bg(syncTraining(env, url.origin, id).then(() => publishPending(env, url.origin)));
+    await env.DB.batch([...st, ...series.st, unlock]);
+    bg((async () => {
+      for (const i of [id, ...series.updated.filter(s => s.discord_message_id).map(s => s.id)]) await syncTraining(env, url.origin, i);
+      await publishPending(env, url.origin);
+    })());
     bgCal(bg, env, url.origin);
     if (t.cancelled && !old.cancelled && old.registrants.length) bg(notifyCancel(env, old));
   } else await unlock.run();
-  return json(await loadTraining(env, id));
+  return json({ ...await loadTraining(env, id), series_updated: series.updated.length });
 }
 
 // Suppression définitive, réservée aux séances annulées. Le journal garde la trace (titre et date).

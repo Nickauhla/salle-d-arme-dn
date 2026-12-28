@@ -40,7 +40,7 @@ Vue mois : un calendrier où le dimanche a une case large, une ligne par séance
 
 - Champs : date, heure de début et de fin (14 h 30 – 18 h par défaut), lieu, thématique, référent(s), niveau visé (indicatif), GN lié (facultatif).
 - Filtres : thématique, référent, niveau, GN.
-- Séances récurrentes : un référent crée une série (jour de la semaine, horaires, lieu, période) ; le site génère les séances, chacune modifiable ou annulable seule. Un entraînement peut être annulé : il reste visible, barré, et les inscrits sont prévenus sur Discord. Une séance annulée peut ensuite être supprimée définitivement : inscriptions, programme et annonce Discord partent avec elle, le journal en garde la trace.
+- Séances récurrentes : un référent crée une série (jour de la semaine, horaires, lieu, période) ; le site génère les séances, chacune modifiable ou annulable seule. En modifiant une séance, on peut appliquer les changements aux autres séances à venir de la série : seuls les champs modifiés sont repris, jamais la date, le programme ni l’annulation. Un entraînement peut être annulé : il reste visible, barré, et les inscrits sont prévenus sur Discord. Une séance annulée peut ensuite être supprimée définitivement : inscriptions, programme et annonce Discord partent avec elle, le journal en garde la trace.
 
 ### Détail d’un entraînement
 
@@ -212,7 +212,7 @@ Le niveau et les maîtrises courants sont stockés sur le profil ; leur évoluti
 
 | Sujet | Décision |
 | --- | --- |
-| Récurrence | Un référent crée une série (jour, heure, lieu) ; le site génère les séances, chacune reste modifiable |
+| Récurrence | Un référent crée une série (jour, heure, lieu) ; le site génère les séances, chacune reste modifiable, seule ou avec les autres séances à venir |
 | Capacité | Aucune limite d’inscrits, pas de liste d’attente |
 | Historique de son profil | Le membre voit ses changements de niveau avec date, référent et commentaire |
 | Définitions des niveaux | Validées (voir Niveaux et maîtrises) |
@@ -274,6 +274,5 @@ Les six lots sont en ligne sur [salle-d-arme-dn.pages.dev](https://salle-d-arme-
 - Images stockées dans D1 (découpées en morceaux) au lieu de R2, qui n’est pas activé sur le compte.
 - Le bot publie les entraînements 7 jours à l’avance, pour éviter qu’une série poste tous ses messages d’un coup.
 - Les GN ne sont pas encore publiés sur Discord.
-- Une série ne se modifie pas d’un bloc : chaque séance se modifie seule.
 
 Code source : [github.com/Nickauhla/salle-d-arme-dn](https://github.com/Nickauhla/salle-d-arme-dn).

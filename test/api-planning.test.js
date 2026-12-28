@@ -96,6 +96,43 @@ test('API séries et liste par période', async () => {
   assert.equal((await api.call('ana', 'GET', '/trainings?from=2099-06-01')).status, 400);
 });
 
+test('API modification appliquée à la série', async () => {
+  // Série à cheval sur aujourd'hui : la première séance est passée.
+  const from = parisDate(-7), weekday = (new Date(from + 'T12:00Z').getUTCDay() + 6) % 7;
+  await api.call('ref', 'POST', '/series', { title: 'Groupe Pieter', start_time: '19:00', end_time: '21:00', gear: 'Gants', leads: ['ref'], from, to: parisDate(14), weekday });
+  const { series_id } = (await api.all('SELECT max(series_id) AS series_id FROM trainings'))[0];
+  const rows = () => api.all('SELECT * FROM trainings WHERE series_id = ? ORDER BY date', series_id);
+  const [past, a, b, c] = await rows();
+  const put = async (id, extra) => {
+    const { data: { token } } = await api.call('ref', 'POST', `/locks/training/${id}`);
+    const cur = (await api.call('ref', 'GET', `/trainings/${id}`)).data;
+    return api.call('ref', 'PUT', `/trainings/${id}`, { ...cur, leads: cur.leads.map(l => l.id), ...extra, lock_token: token });
+  };
+  // b a son propre matériel et ses horaires : sans la case, rien ne déborde.
+  assert.equal((await put(b.id, { gear: 'Lances', start_time: '14:00', end_time: '16:00' })).data.series_updated, 0);
+
+  // Séance voisine en cours de modification par quelqu'un d'autre : tout est refusé.
+  const { data: { token } } = await api.call('ref2', 'POST', `/locks/training/${c.id}`);
+  assert.equal((await put(a.id, { title: 'X', apply_series: 'on' })).status, 409);
+  assert.ok((await rows()).every(t => t.title === 'Groupe Pieter'));
+  await api.call('ref2', 'DELETE', `/locks/training/${c.id}`, { token });
+
+  const r = await put(a.id, { title: 'Les Fondamentaux', leads: ['ref2'], program: [{ minutes: 10, label: 'Jeu' }], apply_series: 'on' });
+  assert.equal(r.data.series_updated, 2);
+  let now = await rows();
+  assert.deepEqual(now.map(t => t.title), ['Groupe Pieter', ...Array(3).fill('Les Fondamentaux')]);
+  assert.deepEqual(now.map(t => t.date), [past, a, b, c].map(t => t.date));
+  assert.deepEqual([now[2].gear, now[2].start_time], ['Lances', '14:00']);   // champ non modifié : conservé
+  const other = (await api.call('ref', 'GET', `/trainings/${c.id}`)).data;
+  assert.deepEqual([other.leads.map(l => l.id), other.program], [['ref2'], []]);
+  assert.deepEqual((await audit('entraînement', c.id)).slice(-2).map(x => x.field), ['titre', 'référents']);
+
+  // Le début seul change après la fin de b : les deux heures sont reprises ensemble.
+  await put(a.id, { start_time: '18:00', apply_series: 'on' });
+  now = await rows();
+  assert.deepEqual([now[2].start_time, now[2].end_time, now[0].start_time], ['18:00', '21:00', '19:00']);
+});
+
 test('API inscriptions : ouvertes, passées, annulées', async () => {
   const t = await training(parisDate(3));
   const reg = going => api.call('ana', 'POST', `/trainings/${t.id}/registration`, { going });
