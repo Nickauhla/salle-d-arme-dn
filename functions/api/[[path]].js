@@ -2,7 +2,7 @@
 // Variables d'environnement : DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_GUILD_ID,
 // SESSION_SECRET, ADMIN_IDS (ids Discord séparés par des virgules), DEV_LOGIN (=1 en local seulement).
 // Bot (facultatif, désactivé si absent) : DISCORD_BOT_TOKEN, DISCORD_PUBLIC_KEY, CRON_SECRET,
-// DISCORD_CHANNEL_ID (salon par défaut tant qu'aucun admin n'en a choisi un sur la page Membres).
+// DISCORD_CHANNEL_ID (salon par défaut tant qu'aucun admin n'en a choisi un sur la page Administration).
 // File des MP : DM_QUEUE (liaison de wrangler.toml), lue par le Worker de cron/.
 // Google Agenda (facultatif) : GOOGLE_SERVICE_ACCOUNT, GOOGLE_CALENDAR_ID (voir src/gcal.js).
 import { Invalid, ROLES, SESSION_DAYS, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
@@ -258,18 +258,18 @@ async function sendDigests(env, origin) {
 }
 
 // ---------- utilisateurs ----------
-async function listUsers({ env, me }) {
-  requireEdit(me);
+async function listUsers({ env }) {
   return json(await all(env, 'SELECT id, name, avatar, role, level FROM users ORDER BY name COLLATE NOCASE'));
 }
 
 // ---------- profils, niveaux, maîtrises ----------
+// Fiche visible par tous les membres ; l'historique (commentaires des référents) reste entre l'intéressé et les référents.
 async function getProfile({ env, me, params: [id] }) {
-  if (id !== me.id && !canEdit(me)) throw new Denied('Tu ne peux voir que ton propre profil.');
   const u = await one(env, 'SELECT id, name, avatar, role, level, created_at, feedback_dm FROM users WHERE id = ?', id);
   if (!u) return fail(404, 'Membre introuvable.');
   u.masteries = await all(env, 'SELECT w.id AS weapon_id, w.name, m.tier FROM user_masteries m JOIN weapons w ON w.id = m.weapon_id WHERE m.user_id = ? ORDER BY w.position, w.name', id);
-  u.history = await historyOf(env, 'profil', id);
+  if (id === me.id || canEdit(me)) u.history = await historyOf(env, 'profil', id);
+  if (id !== me.id) delete u.feedback_dm;
   u.trainings = await all(env, `SELECT t.id, t.title, t.date FROM registrations r JOIN trainings t ON t.id = r.training_id
      WHERE r.user_id = ? AND t.cancelled = 0 ORDER BY t.date DESC LIMIT 20`, id);
   return json(u);
@@ -324,7 +324,7 @@ async function weaponName(env, body, id = null) {
 }
 
 async function addWeapon({ env, me, body }) {
-  requireEdit(me);
+  requireAdmin(me);
   const name = await weaponName(env, body);
   await env.DB.batch([
     env.DB.prepare('INSERT INTO weapons (name, position) VALUES (?, (SELECT coalesce(max(position), 0) + 1 FROM weapons))').bind(name),
@@ -334,7 +334,7 @@ async function addWeapon({ env, me, body }) {
 }
 
 async function renameWeapon({ env, me, body, params: [id] }) {
-  requireEdit(me);
+  requireAdmin(me);
   const w = await one(env, 'SELECT name FROM weapons WHERE id = ?', id);
   if (!w) return fail(404, 'Arme introuvable.');
   const name = await weaponName(env, body, id);
@@ -556,7 +556,7 @@ async function getCalendar({ env, me }) {
   return json({ ready: gcalReady(env), pending: await calPending(env) });
 }
 
-// Bouton « Synchroniser » de la page Membres : un lot par appel, la page rappelle tant qu'il en reste.
+// Bouton « Synchroniser » de la page Administration : un lot par appel, la page rappelle tant qu'il en reste.
 async function runCalendarSync({ env, me, url }) {
   requireAdmin(me);
   if (!gcalReady(env)) throw new Invalid('Google Agenda non configuré : secrets GOOGLE_SERVICE_ACCOUNT et GOOGLE_CALENDAR_ID.');
@@ -592,7 +592,7 @@ async function register({ env, me, body, params: [id], url, bg }) {
 }
 
 // ---------- bot Discord ----------
-// Salon des annonces : choisi par un admin sur la page Membres, sinon le secret DISCORD_CHANNEL_ID.
+// Salon des annonces : choisi par un admin sur la page Administration, sinon le secret DISCORD_CHANNEL_ID.
 // Renvoie null si le bot n'est pas configuré.
 async function announceChannel(env) {
   if (!env.DISCORD_BOT_TOKEN) return null;

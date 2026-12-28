@@ -44,10 +44,14 @@ test('API : session, format et accès techniques', async () => {
 
 test('API : rôles et profils', async () => {
   assert.equal((await api.call('alice', 'POST', '/trainings', training)).status, 403);
-  assert.equal((await api.call('alice', 'GET', '/users')).status, 403);
-  assert.equal((await api.call('alice', 'GET', '/profiles/bob')).status, 403);
-  assert.equal((await api.call('alice', 'GET', '/profiles/alice')).status, 200);
-  assert.equal((await api.call('ref1', 'GET', '/profiles/bob')).status, 200);
+  // Liste et fiches ouvertes à tous ; l'historique du profil reste entre l'intéressé et les référents.
+  assert.ok((await api.call('alice', 'GET', '/users')).data.some(u => u.id === 'bob'));
+  const bob = await api.call('alice', 'GET', '/profiles/bob');
+  assert.equal(bob.status, 200);
+  assert.ok(!('history' in bob.data) && !('feedback_dm' in bob.data));
+  assert.ok((await api.call('alice', 'GET', '/profiles/alice')).data.history);
+  assert.ok((await api.call('ref1', 'GET', '/profiles/bob')).data.history);
+  assert.equal((await api.call('alice', 'PUT', '/users/bob/level', { level: 2 })).status, 403);
 
   assert.equal((await api.call('ref1', 'PUT', '/users/bob/role', { role: 'admin' })).status, 403);
   assert.equal((await api.call('admin', 'PUT', '/users/admin/role', { role: 'member' })).status, 400);

@@ -49,20 +49,22 @@ test('API lieux : géocodage, doublons, renommage suivi, verrou', async () => {
 });
 
 test('API armes : création, doublon, renommage suivi par les fiches', async () => {
-  assert.equal((await api.call('ana', 'POST', '/weapons', { name: 'Fléau' })).status, 403);
-  assert.match((await api.call('ref', 'POST', '/weapons', { name: 'Épée' })).data.error, /existe déjà/);
-  const fleau = (await api.call('ref', 'POST', '/weapons', { name: 'Fléau' })).data.find(w => w.name === 'Fléau');
+  // Réservé aux admins, référents compris.
+  for (const who of ['ana', 'ref']) assert.equal((await api.call(who, 'POST', '/weapons', { name: 'Fléau' })).status, 403);
+  assert.equal((await api.call('ref', 'PUT', '/weapons/1', { name: 'X' })).status, 403);
+  assert.match((await api.call('admin', 'POST', '/weapons', { name: 'Épée' })).data.error, /existe déjà/);
+  const fleau = (await api.call('admin', 'POST', '/weapons', { name: 'Fléau' })).data.find(w => w.name === 'Fléau');
   const epee = (await api.call('ref', 'GET', '/weapons')).data.find(w => w.name === 'Épée');
 
   // Catégories stockées par nom : « Épée » renommée, « Épée et bouclier » intacte, à toute position dans la liste.
   const ex = async weapons => (await api.call('ref', 'POST', '/exercises', { title: 'Ex ' + weapons, weapons })).data.id;
   const ids = [await ex('Épée'), await ex('Arc, Épée'), await ex('Épée, Épée et bouclier, Arc'), await ex('Épée et bouclier')];
-  assert.match((await api.call('ref', 'PUT', `/weapons/${epee.id}`, { name: 'Fléau' })).data.error, /existe déjà/);
-  await api.call('ref', 'PUT', `/weapons/${epee.id}`, { name: 'Épée longue' });
+  assert.match((await api.call('admin', 'PUT', `/weapons/${epee.id}`, { name: 'Fléau' })).data.error, /existe déjà/);
+  await api.call('admin', 'PUT', `/weapons/${epee.id}`, { name: 'Épée longue' });
   const got = [];
   for (const id of ids) got.push((await api.call('ref', 'GET', `/exercises/${id}`)).data.weapons);
   assert.deepEqual(got, ['Épée longue', 'Arc, Épée longue', 'Épée longue, Épée et bouclier, Arc', 'Épée et bouclier']);
-  assert.deepEqual((await audit('arme', epee.id)).at(-1), { actor_id: 'ref', field: 'nom', before: 'Épée', after: 'Épée longue' });
+  assert.deepEqual((await audit('arme', epee.id)).at(-1), { actor_id: 'admin', field: 'nom', before: 'Épée', after: 'Épée longue' });
   assert.ok(fleau.id);
 });
 

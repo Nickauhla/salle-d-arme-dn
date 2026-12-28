@@ -81,7 +81,7 @@ Toute branche autre que `main` est déployée en Preview, sur la base D1 `salle-
    `npx wrangler pages secret put DISCORD_BOT_TOKEN --project-name salle-d-arme-dn`
 2. **General Information** → copier la **Public Key** → secret `DISCORD_PUBLIC_KEY`.
 3. **OAuth2 → URL Generator** : cocher `bot`, puis les permissions *View Channels*, *Send Messages*, *Embed Links*, *Read Message History*. Ouvrir l'URL générée et inviter le bot sur le serveur.
-4. Salon des annonces : un admin le choisit sur la page **Membres** du site, section **Bot Discord**. Facultatif : le secret `DISCORD_CHANNEL_ID` (clic droit sur le salon → **Copier l'identifiant du salon**) sert de salon par défaut tant qu'aucun n'est choisi.
+4. Salon des annonces : un admin le choisit sur la page **Administration** du site, section **Bot Discord**. Facultatif : le secret `DISCORD_CHANNEL_ID` (clic droit sur le salon → **Copier l'identifiant du salon**) sert de salon par défaut tant qu'aucun n'est choisi.
 5. Redéployer, puis **General Information → Interactions Endpoint URL** : `https://salle-d-arme-dn.pages.dev/api/discord/interactions` → **Save** (Discord vérifie l'adresse).
 
 ### 5. Google Agenda de l'association (facultatif)
@@ -99,7 +99,7 @@ Get-Content "$HOME\Downloads\<fichier-de-cle>.json" -Raw | npx wrangler pages se
 npx wrangler pages secret put GOOGLE_CALENDAR_ID --project-name salle-d-arme-dn
 ```
    Supprimer ensuite le fichier JSON téléchargé.
-5. Redéployer, puis page **Membres → Google Agenda → Synchroniser maintenant** pour copier les séances existantes.
+5. Redéployer, puis page **Administration → Google Agenda → Synchroniser maintenant** pour copier les séances existantes.
 
 Tâche quotidienne (publication à 7 jours, rappels de la veille, reprise de l'agenda Google) : le Worker du dossier `cron/` appelle `/api/cron` chaque jour à 17 h UTC. Il partage les secrets `CRON_SECRET` et `DISCORD_BOT_TOKEN` avec le projet Pages.
 
@@ -119,4 +119,4 @@ npx wrangler secret put DISCORD_BOT_TOKEN --config cron/wrangler.toml
 ```
 Si le jeton du bot est régénéré, le remplacer aux deux endroits.
 
-Le premier compte listé dans `ADMIN_IDS` devient administrateur à sa première connexion ; il nomme ensuite les référents depuis la page **Membres**.
+Le premier compte listé dans `ADMIN_IDS` devient administrateur à sa première connexion ; il nomme ensuite les référents depuis la page **Administration**.

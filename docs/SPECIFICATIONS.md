@@ -21,11 +21,14 @@ Les rôles sont gérés sur le site, indépendamment des rôles Discord. Le prem
 | Voir son propre profil et ses niveaux | Oui | Oui | Oui |
 | Créer et modifier entraînements, programmes, GN | Non | Oui | Oui |
 | Créer et modifier les exercices | Non | Oui | Oui |
-| Attribuer niveaux et maîtrises | Non | Oui | Oui |
+| Voir la liste des membres et leurs fiches | Oui | Oui | Oui |
+| Attribuer niveaux et maîtrises | Non | Oui, sauf les siens | Oui |
+| Gérer les lieux | Non | Oui | Oui |
 | Consulter les historiques | Non | Oui | Oui |
 | Donner son avis sur une séance suivie, lire son propre fil | Oui | Oui | Oui |
 | Lire tous les avis et y répondre | Non | Oui | Oui |
 | Nommer ou retirer des référents | Non | Non | Oui |
+| Gérer les armes, le salon Discord et Google Agenda | Non | Non | Oui |
 
 Plusieurs entraînements peuvent avoir lieu en parallèle (même créneau, lieux ou groupes différents). Chaque entraînement a un ou plusieurs référents responsables.
 
@@ -72,7 +75,7 @@ Chaque fiche se compose de blocs dans l’ordre voulu :
 - image (envoyée sur le site) ;
 - vidéo intégrée (YouTube, à partir d’un simple lien).
 
-Une fiche est un exercice, un jeu ou une référence, rangés en onglets. Métadonnées : catégories (« Général » et les armes de la page Membres, en cases à cocher), niveau recommandé, durée indicative, nombre de participants, mots-clés. Recherche plein texte et filtres, dont la catégorie. Une fiche montre les entraînements où elle a été utilisée.
+Une fiche est un exercice, un jeu ou une référence, rangés en onglets. Métadonnées : catégories (« Général » et les armes de la page Administration, en cases à cocher), niveau recommandé, durée indicative, nombre de participants, mots-clés. Recherche plein texte et filtres, dont la catégorie. Une fiche montre les entraînements où elle a été utilisée.
 
 Un membre peut proposer une fiche : elle reste invisible des autres jusqu’à sa validation. Référents et admins sont notifiés. Un refus porte un motif obligatoire ; l’auteur est prévenu, corrige et renvoie. Un référent, ou l’auteur d’une proposition, peut supprimer une fiche : ses liens dans les programmes sont retirés et le journal garde la trace.
 
@@ -88,9 +91,9 @@ Deux échelles combinées : un niveau global de 1 à 5, puis des maîtrises par 
 | 4 | Confirmé : combat de groupe, formations, peut assister un référent |
 | 5 | Expert : peut encadrer un atelier |
 
-Maîtrise par arme (à partir du niveau 3) : Initié, Confirmé, Maître. La liste des armes est configurable par les référents (épée, épée et bouclier, arme d’hast, deux armes, arc, etc.).
+Maîtrise par arme (à partir du niveau 3) : Initié, Confirmé, Maître. La liste des armes est configurable par les admins (épée, épée et bouclier, arme d’hast, deux armes, arc, etc.).
 
-Seuls les référents attribuent niveaux et maîtrises. Chaque changement est historisé avec son auteur et un commentaire facultatif ; le membre voit cet historique sur son profil. Un admin peut modifier son propre niveau et ses maîtrises. Une page Niveaux présente les cinq niveaux (contenu provisoire) ; elle est réservée aux admins pour l’instant.
+Seuls les référents attribuent niveaux et maîtrises. Chaque changement est historisé avec son auteur et un commentaire facultatif ; le membre voit cet historique sur son profil. La page Membres liste tous les membres, avec une recherche par nom, et ouvre leur fiche (niveau, maîtrises, entraînements suivis) ; l’historique d’une fiche n’est montré qu’à l’intéressé et aux référents. Un admin peut modifier son propre niveau et ses maîtrises. Une page Niveaux présente les cinq niveaux (contenu provisoire) ; elle est réservée aux admins pour l’instant.
 
 ### Participation aux GN
 
@@ -103,7 +106,7 @@ Une fiche GN contient : nom, dates, lieu, lien vers l’organisation, descriptio
 
 ### Lieux
 
-Les lieux enregistrés (nom, adresse, infos pratiques) se gèrent sur la page Membres ; l’adresse est géocodée par OpenStreetMap. Le champ Lieu des entraînements et des GN suggère les lieux enregistrés, puis des adresses (Photon), avec un aperçu du plan. La fiche affiche l’adresse, les infos et un plan OSM. Renommer un lieu met à jour les entraînements et GN qui l’utilisent.
+Les lieux enregistrés (nom, adresse, infos pratiques) se gèrent sur la page Administration ; l’adresse est géocodée par OpenStreetMap. Le champ Lieu des entraînements et des GN suggère les lieux enregistrés, puis des adresses (Photon), avec un aperçu du plan. La fiche affiche l’adresse, les infos et un plan OSM. Renommer un lieu met à jour les entraînements et GN qui l’utilisent.
 
 ### Notifications
 
@@ -128,14 +131,14 @@ Discord sert à deux choses : l’identité des membres et l’inscription depui
 
 - Connexion : OAuth2 Discord. Seuls les membres du serveur de l’association peuvent se connecter (vérification de l’appartenance au serveur à la connexion). Les autres voient une page qui les invite à rejoindre le Discord des Derniers Nés, puis à se reconnecter.
 - Profil : pseudo et avatar repris de Discord à chaque connexion ; le site ne stocke rien d’autre que l’identifiant Discord, le pseudo, l’avatar et les données du site (rôle, niveaux).
-- Publication : à la création d’un entraînement ou d’un GN, le bot poste un message dans le salon des annonces, choisi par un admin sur la page Membres (titre, date, lieu, référents, lien vers la fiche) avec les boutons « Je viens » et « Je ne viens plus ».
+- Publication : à la création d’un entraînement ou d’un GN, le bot poste un message dans le salon des annonces, choisi par un admin sur la page Administration (titre, date, lieu, référents, lien vers la fiche) avec les boutons « Je viens » et « Je ne viens plus ».
 - Synchronisation : un clic sur un bouton inscrit le membre sur le site ; le message est mis à jour avec le nombre d’inscrits. Une inscription faite sur le site met aussi le message à jour.
 - Modification ou annulation : le message est édité ; une annulation envoie une mention aux inscrits dans le salon.
 - Rappel : la veille de chaque entraînement, le bot envoie un message privé à chaque inscrit (tâche planifiée Cloudflare). Récapitulatif : avec la même tâche, chaque membre reçoit en message privé ses notifications non lues du jour. Ces messages passent par une file d’attente : un envoi en échec est relancé jusqu’à trois fois. Suppression : supprimer une séance annulée supprime aussi son annonce. Le bot a un avatar et une bannière aux couleurs du site. Demande d’avis : le soir de chaque séance (voir Avis sur les entraînements). Le bot fonctionne sans serveur permanent : Discord appelle le site à chaque clic ou envoi de formulaire (« interactions » HTTP) ; il ne lit donc pas les messages tapés en privé, d’où le bouton et le formulaire pour les avis.
 
 ## Google Agenda
 
-Le site copie chaque séance dans l’agenda Google de l’association, en sens unique : création, modification, annulation (titre préfixé « ANNULÉ — ») et suppression. Une modification faite dans Google est écrasée au prochain changement sur le site. L’accès passe par un compte de service Google ; les séances à pousser sont envoyées par lots par la tâche quotidienne, et un bouton « Synchroniser maintenant » sur la page Membres copie tout l’existant.
+Le site copie chaque séance dans l’agenda Google de l’association, en sens unique : création, modification, annulation (titre préfixé « ANNULÉ — ») et suppression. Une modification faite dans Google est écrasée au prochain changement sur le site. L’accès passe par un compte de service Google ; les séances à pousser sont envoyées par lots par la tâche quotidienne, et un bouton « Synchroniser maintenant » sur la page Administration copie tout l’existant.
 
 Agenda personnel : la fiche d’un entraînement ou d’un GN à venir porte un bouton « Ajouter à mon agenda », qui propose Google Agenda (évènement prérempli) ou un fichier iCal (Apple, Outlook et autres). C’est une copie ponctuelle : une modification ou une annulation faite ensuite sur le site n’y est pas répercutée.
 

@@ -1,5 +1,5 @@
 // La Salle d'Armes — front sans framework.
-// Vues : #planning, #entrainement-<id>, #exercices (bibliothèque), #exercice-<id>, #gn, #gn-<id>, #niveaux, #profil, #membres, #membre-<id>, #historique.
+// Vues : #planning, #entrainement-<id>, #exercices (bibliothèque), #exercice-<id>, #gn, #gn-<id>, #niveaux, #profil, #membres, #membre-<id>, #administration, #historique.
 import { md, esc } from './md.js';
 const $ = s => document.querySelector(s);
 const main = $('#main'), sheet = $('#sheet');
@@ -105,8 +105,8 @@ function moveItem(list, i, step) { const j = i + step; if (j >= 0 && j < list.le
 
 // ---------- navigation ----------
 function nav(h) {
-  const links = [['planning', 'Planning'], ['exercices', 'Bibliothèque'], ['gn', 'GN'], ...(isAdmin() ? [['niveaux', 'Niveaux']] : []), ['profil', 'Mon profil'],
-    ...(canEdit() ? [['membres', 'Membres'], ['historique', 'Historique']] : [])];
+  const links = [['planning', 'Planning'], ['exercices', 'Bibliothèque'], ['gn', 'GN'], ...(isAdmin() ? [['niveaux', 'Niveaux']] : []), ['membres', 'Membres'], ['profil', 'Mon profil'],
+    ...(canEdit() ? [['administration', 'Administration'], ['historique', 'Historique']] : [])];
   const on = h.startsWith('entrainement') ? 'planning' : h.startsWith('exercice') ? 'exercices' : h.startsWith('membre-') ? 'membres'
     : h.startsWith('gn') ? 'gn' : h;
   $('#nav').innerHTML = links.map(([k, l]) => `<a href="#${k}" class="${k === on ? 'on' : ''}">${l}</a>`).join('')
@@ -148,8 +148,9 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#notif
 // Pages plein écran : [adresse, rendu, condition d'accès].
 const PAGES = [
   [/^historique$/, () => renderHistory(), canEdit],
-  [/^membres$/, () => renderMembers(), canEdit],
-  [/^membre-([\w-]+)$/, id => renderProfile(id), canEdit],
+  [/^administration$/, () => renderAdmin(), canEdit],
+  [/^membres$/, () => renderMembers()],
+  [/^membre-([\w-]+)$/, id => renderProfile(id)],
   [/^profil$/, () => renderProfile(me.id)],
   [/^gn$/, () => renderLarps()],
   [/^gn-(\d+)$/, id => renderLarp(+id)],
@@ -412,7 +413,7 @@ async function refreshTraining() { const y = sheet.scrollTop; await showTraining
 
 // ---------- formulaire entraînement / série ----------
 async function editForm(t, series = false) {
-  users ??= await api('/users');
+  users ??= await loadUsers();
   [exercises, larps] = await Promise.all([api('/exercises'), api('/larps'), loadPlaces()]);
   const larpOptions = larps.filter(l => l.end_date >= iso(new Date()) || l.id === t?.larp_id);
   const leads = users.filter(u => u.role !== 'member'), sel = new Set((t?.leads || []).map(l => l.id));
@@ -492,7 +493,7 @@ const TYPES = { exercise: 'Exercices', game: 'Jeux', reference: 'Références' }
 const STATUS = { proposed: 'À valider', validated: 'Validé', rejected: 'Refusé' };
 const exMeta = e => [e.level && `niveau ${e.level} conseillé`, e.minutes && `${e.minutes} min`, e.participants && `${e.participants} participants`]
   .filter(Boolean).map(esc).join(' · ');
-// Catégories : « Général » puis les armes de la page Membres, puis d'éventuels anciens libellés encore utilisés.
+// Catégories : « Général » puis les armes de la page Administration, puis d'éventuels anciens libellés encore utilisés.
 const catsOf = (list, extra = []) => [...new Set(['Général', ...exCats, ...[...list, ...extra].flatMap(e => e.weapons ? e.weapons.split(', ') : [])])];
 const loadCats = async () => exCats = (await api('/weapons')).map(w => w.name);
 
@@ -902,7 +903,7 @@ async function renderHistory() {
     </tbody></table></div>` : '<p class="empty">Aucune modification enregistrée.</p>'}</div>`;
 }
 
-// ---------- membres (référents) ----------
+// ---------- membres ----------
 const ROLE = { member: 'Membre', referent: 'Référent', admin: 'Administrateur' };
 const LEVEL = [
   'Compréhension et maîtrise des règles de combat GN, communes à tous les équipements.',
@@ -916,35 +917,58 @@ const TIER = ['Aucune', 'Initié', 'Confirmé', 'Maître'];
 const TIER_ICON = ['–', '◆', '✦', '♛'];
 const lvl = n => n ? `<span class="lvl" title="${esc(LEVEL[n - 1])}">N${n}</span>` : '';
 
-async function renderMembers(editPlace = null) {
-  if (editPlace == null) releaseLock();   // la liste redessinée ferme le lieu en cours de modification
-  const [list, weapons] = await Promise.all([api('/users'), api('/weapons'), loadPlaces()]);
-  users = list;
+// Recherche sans tenir compte des accents ni de la casse.
+const fold = t => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+// SQLite range « É » après « Z ».
+const loadUsers = async () => (await api('/users')).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+let memberQ = '';
+async function renderMembers() {
+  users = await loadUsers();
   main.dataset.view = 'membres';
   main.innerHTML = `<div class="wrap"><div class="wk"><h2>Membres</h2></div>
-    <p class="muted">Un compte est créé à la première connexion Discord ou au premier clic sur un bouton du bot. Clique sur un membre pour gérer son niveau et ses maîtrises.</p>
-    <div class="scroll"><table><thead><tr><th>Membre</th><th>Niveau</th><th>Rôle</th></tr></thead><tbody>
+    <div class="tools"><label>Rechercher<input type="search" id="mbq" value="${esc(memberQ)}" placeholder="Nom du membre…"></label></div>
+    <div id="mblist"></div></div>`;
+  drawMembers();
+}
+function drawMembers() {
+  const shown = users.filter(u => fold(u.name).includes(fold(memberQ.trim())));
+  $('#mblist').innerHTML = shown.length ? `<div class="scroll"><table><thead><tr><th>Membre</th><th>Niveau</th><th>Rôle</th></tr></thead><tbody>
+    ${shown.map(u => `<tr><td><a class="people" href="#membre-${esc(u.id)}"><span>${avatar(u)}${esc(u.name)}</span></a></td>
+      <td>${u.level ? `Niveau ${u.level}` : '<span class="muted">Non évalué</span>'}</td><td>${ROLE[u.role]}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="empty">Aucun membre ne correspond.</p>';
+}
+
+// ---------- administration (admins ; les référents n'y voient que les lieux) ----------
+async function renderAdmin(editPlace = null) {
+  if (editPlace == null) releaseLock();   // la liste redessinée ferme le lieu en cours de modification
+  const admin = isAdmin();
+  const [list, weapons] = await Promise.all([admin && loadUsers(), admin && api('/weapons'), loadPlaces()]);
+  if (admin) users = list;
+  main.dataset.view = 'administration';
+  main.innerHTML = `<div class="wrap"><div class="wk"><h2>Administration</h2></div>
+    ${admin ? `<h3>Rôles</h3>
+    <p class="muted">Un compte est créé à la première connexion Discord ou au premier clic sur un bouton du bot.</p>
+    <div class="scroll"><table><thead><tr><th>Membre</th><th>Rôle</th></tr></thead><tbody>
     ${users.map(u => `<tr><td><a class="people" href="#membre-${esc(u.id)}"><span>${avatar(u)}${esc(u.name)}</span></a></td>
-      <td>${u.level ? `Niveau ${u.level}` : '<span class="muted">Non évalué</span>'}</td>
-      <td>${me.role === 'admin' ? `<select data-role="${esc(u.id)}" aria-label="Rôle de ${esc(u.name)}" ${u.id === me.id ? 'disabled' : ''}>
-        ${options(Object.entries(ROLE), u.role)}</select>` : ROLE[u.role]}</td></tr>`).join('')}
+      <td><select data-role="${esc(u.id)}" aria-label="Rôle de ${esc(u.name)}" ${u.id === me.id ? 'disabled' : ''}>
+        ${options(Object.entries(ROLE), u.role)}</select></td></tr>`).join('')}
     </tbody></table></div>
-    ${me.role === 'admin' ? `<h3>Bot Discord</h3>
+    <h3>Bot Discord</h3>
     <p class="muted">Salon où le bot annonce les entraînements à 7 jours. Les annonces déjà publiées restent dans leur salon.</p>
     <div id="botchan" class="muted">Chargement des salons…</div>
     <h3>Google Agenda</h3>
     <p class="muted">Les séances sont copiées dans l’agenda Google de l’association à chaque création, modification ou suppression, et chaque jour par la tâche planifiée.</p>
-    <div id="gcal" class="muted">Chargement…</div>` : ''}
+    <div id="gcal" class="muted">Chargement…</div>
     <h3>Armes</h3>
     <p class="muted">Liste des armes pour lesquelles on attribue une maîtrise. Modifier un nom le change partout.</p>
     <div class="weapons">${weapons.map(w => `<input data-weapon="${w.id}" value="${esc(w.name)}" aria-label="Nom de l’arme" maxlength="60">`).join('')}</div>
-    <form id="wf" class="row"><input name="name" placeholder="Nouvelle arme" maxlength="60" aria-label="Nouvelle arme" style="max-width:260px"><button class="btn small">Ajouter</button></form>
+    <form id="wf" class="row"><input name="name" placeholder="Nouvelle arme" maxlength="60" aria-label="Nouvelle arme" style="max-width:260px"><button class="btn small">Ajouter</button></form>` : ''}
     <h3>Lieux</h3>
     <p class="muted">Proposés dans le champ « Lieu » des entraînements et des GN ; la fiche affiche alors l’adresse, les informations et le plan. Renommer un lieu met à jour les évènements qui l’utilisent.</p>
     <div class="places">${places.map(p => p.id === editPlace ? placeForm(p) : placeView(p)).join('')}${placeForm(null)}</div>
   </div>`;
-  onSubmit($('#wf'), async form => { await api('/weapons', 'POST', formData(form)); toast('Arme ajoutée'); await renderMembers(); });
-  if (me.role === 'admin') { renderBotChannel(); renderCalendar(); }
+  onSubmit($('#wf'), async form => { await api('/weapons', 'POST', formData(form)); toast('Arme ajoutée'); await renderAdmin(); });
+  if (admin) { renderBotChannel(); renderCalendar(); }
 }
 
 const calState = c => !c.ready ? 'Non configuré : il manque les secrets GOOGLE_SERVICE_ACCOUNT et GOOGLE_CALENDAR_ID (voir le README).'
@@ -958,7 +982,7 @@ async function renderCalendar(c) {
   } catch (err) { box.textContent = err.message; }
 }
 
-// Chargé à part : une erreur Discord n'empêche pas d'afficher la page Membres.
+// Chargé à part : une erreur Discord n'empêche pas d'afficher la page Administration.
 async function renderBotChannel() {
   const box = $('#botchan');
   try {
@@ -1035,8 +1059,7 @@ async function renderProfile(id) {
       : '<p class="muted">Aucune inscription pour l’instant.</p>'}
     ${own ? `<h3>Discord</h3><div class="checks"><label><input type="checkbox" id="fbdm" ${u.feedback_dm ? 'checked' : ''}>
       Me demander mon avis le soir des entraînements où je suis inscrit</label></div>` : ''}
-    <h3>Historique du profil</h3>
-    ${historyList(u.history, 'Aucun changement pour l’instant.')}
+    ${u.history ? `<h3>Historique du profil</h3>${historyList(u.history, 'Aucun changement pour l’instant.')}` : ''}
   </div>`;
   onSubmit($('#lf'), async form => {
     await api(`/users/${encodeURIComponent(id)}/level`, 'PUT', formData(form));
@@ -1135,13 +1158,13 @@ document.addEventListener('click', async e => {
     // Verrou d'abord, puis relecture de la liste : le lieu s'ouvre dans sa version à jour.
     if (el.dataset.editplace) {
       const id = Number(el.dataset.editplace);
-      await takeLock('place', id); await renderMembers(id);
+      await takeLock('place', id); await renderAdmin(id);
       return document.querySelector(`.placef[data-place="${id}"] [name=name]`)?.focus();
     }
-    if (el.hasAttribute('data-placecancel')) return await renderMembers();
+    if (el.hasAttribute('data-placecancel')) return await renderAdmin();
     if (el.dataset.delplace) {
       if (!await ask('Supprimer ce lieu ? Les évènements gardent son nom, sans le plan.')) return;
-      places = await api('/places/' + el.dataset.delplace, 'DELETE'); toast('Lieu supprimé'); return await renderMembers();
+      places = await api('/places/' + el.dataset.delplace, 'DELETE'); toast('Lieu supprimé'); return await renderAdmin();
     }
     if (el.dataset.delgear) { await api('/gear/' + el.dataset.delgear, 'DELETE'); toast('Annonce retirée'); return await renderLarp(curLarp.id); }
     if (el.dataset.go) return go(el.dataset.go);
@@ -1200,7 +1223,7 @@ async function savePlace(f) {
   if (id) lock = null;   // libéré par le serveur
   const p = places.find(x => x.name === f.name.value.trim());
   toast(p && p.address && p.lat == null ? 'Lieu enregistré, mais adresse introuvable sur le plan' : id ? 'Lieu enregistré' : 'Lieu ajouté');
-  await renderMembers();
+  await renderAdmin();
 }
 document.addEventListener('submit', e => {
   const action = e.target.matches('.fbf, .fbe') ? sendFeedback : e.target.matches('.placef') ? savePlace : null;
@@ -1238,6 +1261,7 @@ document.addEventListener('input', e => {
   }
   const bi = e.target.closest('.bitem');
   if (bi && e.target.dataset.bk) blocks[Number(bi.dataset.i)].content = e.target.value;
+  if (e.target.id === 'mbq') { memberQ = e.target.value; drawMembers(); }
   if (e.target.id === 'gntag') { larpTag = e.target.value; drawLarps(); }
   if (e.target.name === 'kind' && e.target.form?.id === 'exf') e.target.form.dataset.kind = e.target.value;
   if (['exq', 'exw', 'exl'].includes(e.target.id)) { exFilter[e.target.id.slice(2)] = e.target.value; drawExercises(); }
@@ -1255,7 +1279,7 @@ document.addEventListener('change', async e => {
     await attempt(renderProfile(id));
   } else if (d.weapon) {
     await attempt(api('/weapons/' + d.weapon, 'PUT', { name: el.value }), 'Arme renommée');
-    await attempt(renderMembers());
+    await attempt(renderAdmin());
   } else if (el.classList.contains('gmove')) {
     await attempt(placeInGroup(d.user ? { user_id: d.user } : { entry_id: Number(d.entry) }, el.value));
   } else if (el.id === 'botchansel') {
@@ -1263,7 +1287,7 @@ document.addEventListener('change', async e => {
     await renderBotChannel();
   } else if (el.id === 'hday') { histDay = el.value; await attempt(renderHistory()); }
   else if (el.id === 'htype') { histType = el.value; histDay = ''; await attempt(renderHistory()); }
-  else if (d.role && !await attempt(api(`/users/${encodeURIComponent(d.role)}/role`, 'PUT', { role: el.value }), 'Rôle mis à jour')) await attempt(renderMembers());
+  else if (d.role && !await attempt(api(`/users/${encodeURIComponent(d.role)}/role`, 'PUT', { role: el.value }), 'Rôle mis à jour')) await attempt(renderAdmin());
 });
 
 document.addEventListener('keydown', e => {
