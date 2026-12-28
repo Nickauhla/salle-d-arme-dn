@@ -247,6 +247,7 @@ Les six lots sont en ligne sur [salle-d-arme-dn.pages.dev](https://salle-d-arme-
 
 | Commit | Évolution |
 | --- | --- |
+| 6ae242b | Bouton « Ajouter à mon agenda » (Google, iCal) sur les entraînements et les GN |
 | 292c24b | Invitation à rejoindre le Discord pour les non-membres |
 | 06bc5f9 | Site installable sur téléphone et ordinateur (PWA) |
 | 3b6f115 | Avis sur les entraînements : demande en MP le soir, fil privé membre / référents sur la fiche |
