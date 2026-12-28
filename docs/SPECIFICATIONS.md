@@ -90,7 +90,7 @@ Deux échelles combinées : un niveau global de 1 à 5, puis des maîtrises par 
 
 Maîtrise par arme (à partir du niveau 3) : Initié, Confirmé, Maître. La liste des armes est configurable par les référents (épée, épée et bouclier, arme d’hast, deux armes, arc, etc.).
 
-Seuls les référents attribuent niveaux et maîtrises. Chaque changement est historisé avec son auteur et un commentaire facultatif ; le membre voit cet historique sur son profil. Un admin peut modifier son propre niveau et ses maîtrises. Une page Niveaux présente les cinq niveaux (contenu provisoire).
+Seuls les référents attribuent niveaux et maîtrises. Chaque changement est historisé avec son auteur et un commentaire facultatif ; le membre voit cet historique sur son profil. Un admin peut modifier son propre niveau et ses maîtrises. Une page Niveaux présente les cinq niveaux (contenu provisoire) ; elle est réservée aux admins pour l’instant.
 
 ### Participation aux GN
 

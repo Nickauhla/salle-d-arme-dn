@@ -35,6 +35,7 @@ async function api(path, method = 'GET', body = {}) {
   return data;
 }
 const canEdit = () => me?.role === 'referent' || me?.role === 'admin';
+const isAdmin = () => me?.role === 'admin';
 const initials = n => String(n).split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
 const avatar = u => u.avatar
   ? `<img class="av" src="https://cdn.discordapp.com/avatars/${esc(u.id)}/${esc(u.avatar)}.png?size=64" alt="">`
@@ -104,7 +105,7 @@ function moveItem(list, i, step) { const j = i + step; if (j >= 0 && j < list.le
 
 // ---------- navigation ----------
 function nav(h) {
-  const links = [['planning', 'Planning'], ['exercices', 'Bibliothèque'], ['gn', 'GN'], ['niveaux', 'Niveaux'], ['profil', 'Mon profil'],
+  const links = [['planning', 'Planning'], ['exercices', 'Bibliothèque'], ['gn', 'GN'], ...(isAdmin() ? [['niveaux', 'Niveaux']] : []), ['profil', 'Mon profil'],
     ...(canEdit() ? [['membres', 'Membres'], ['historique', 'Historique']] : [])];
   const on = h.startsWith('entrainement') ? 'planning' : h.startsWith('exercice') ? 'exercices' : h.startsWith('membre-') ? 'membres'
     : h.startsWith('gn') ? 'gn' : h;
@@ -144,15 +145,15 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#notifs')?.hidden) { toggleNotifs(false); $('#bell').focus(); } });
 
-// Pages plein écran : [adresse, rendu, réservée aux référents].
+// Pages plein écran : [adresse, rendu, condition d'accès].
 const PAGES = [
-  [/^historique$/, () => renderHistory(), true],
-  [/^membres$/, () => renderMembers(), true],
-  [/^membre-([\w-]+)$/, id => renderProfile(id), true],
+  [/^historique$/, () => renderHistory(), canEdit],
+  [/^membres$/, () => renderMembers(), canEdit],
+  [/^membre-([\w-]+)$/, id => renderProfile(id), canEdit],
   [/^profil$/, () => renderProfile(me.id)],
   [/^gn$/, () => renderLarps()],
   [/^gn-(\d+)$/, id => renderLarp(+id)],
-  [/^niveaux$/, () => renderLevels()],
+  [/^niveaux$/, () => renderLevels(), isAdmin], // masquée tant que le contenu est provisoire
   [/^exercices$/, () => renderExercises()],
   [/^exercice-(\d+)$/, id => renderExercise(+id)],
 ];
@@ -164,8 +165,8 @@ async function route() {
   drawNotifs();
   loadNotifs();
   try {
-    for (const [re, render, editorsOnly] of PAGES) {
-      const m = (!editorsOnly || canEdit()) && h.match(re);
+    for (const [re, render, allowed] of PAGES) {
+      const m = (!allowed || allowed()) && h.match(re);
       if (m) { closeSheet(false); return await render(m[1]); }
     }
     // Le reste s'affiche sur le planning, la fiche d'un entraînement dans le panneau.
@@ -1012,7 +1013,7 @@ async function renderProfile(id) {
   main.innerHTML = `<div class="wrap narrow">
     ${own ? '' : '<a href="#membres" class="back">← Tous les membres</a>'}
     <div class="seal"><b>${u.level || '–'}</b><div><h2 class="extitle">${esc(u.name)}</h2>
-      ${u.level ? `Niveau ${u.level} · ${esc(LEVEL[u.level - 1])}` : 'Niveau pas encore évalué par un référent.'} <a href="#niveaux">Voir les niveaux</a></div></div>
+      ${u.level ? `Niveau ${u.level} · ${esc(LEVEL[u.level - 1])}` : 'Niveau pas encore évalué par un référent.'}${isAdmin() ? ' <a href="#niveaux">Voir les niveaux</a>' : ''}</div></div>
     ${edit ? `<form id="lf" class="lvform"><label>Niveau<select name="level"><option value="">Non évalué</option>
         ${options(LEVELS.map(([n]) => [n, `Niveau ${n}`]), u.level)}</select></label>
       <label>Commentaire (facultatif)<input name="comment" maxlength="500" placeholder="Ex. validé lors de l’entraînement du 5 janvier"></label>
