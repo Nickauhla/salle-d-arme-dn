@@ -91,6 +91,7 @@ legend{font-size:15px;color:var(--mute);padding:0 4px}
 .aside .mo{font-size:15px;color:#ffffffc7;text-transform:capitalize}
 @media(max-width:720px){.poster{grid-template-columns:1fr}.poster .pl{padding:24px 20px}.aside{order:-1;flex-direction:row;justify-content:flex-start;gap:12px;padding:14px 20px}.aside .big{font-size:52px}.aside .mo{margin:0}}
 
+.poster+.wk{border-top:1px solid var(--line);padding-top:32px}
 /* calendrier du mois : semaine allégée, dimanche large */
 .cal{display:grid;grid-template-columns:repeat(6,minmax(0,.7fr)) minmax(0,3.6fr);gap:8px 6px}
 .wd{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);padding:0 4px 2px}

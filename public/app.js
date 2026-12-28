@@ -323,6 +323,7 @@ async function renderPlanning() {
   const keys = [...new Set(list.map(t => t.date))];
   main.dataset.view = 'planning';
   main.innerHTML = `<div class="wrap">
+    ${next.length ? poster(next, cmap) : ''}
     <div class="wk"><h2><small>Planning du mois</small>${MONTH[mo]} ${y}</h2>
       <div class="row">
         <button class="rnd" data-mo="-1" aria-label="Mois précédent">‹</button>
@@ -330,8 +331,6 @@ async function renderPlanning() {
         <button class="rnd" data-mo="1" aria-label="Mois suivant">›</button>
         ${canEdit() ? '<button class="btn" id="new-t">+ Entraînement</button><button class="btn alt" id="new-s">+ Série</button>' : ''}
       </div></div>
-    ${next.length ? poster(next, cmap) : ''}
-    <h3 class="sub">Tout le mois</h3>
     ${list.length ? `<div class="cal">${cells}</div>
       <div class="mlist">${keys.map(k => dayTile(list.filter(t => t.date === k), cmap, star)).join('')}</div>
       <div class="legend">${leadKeys(list).map(k => `<span style="--c:${cmap.get(k)}"><i></i>${esc(k)}</span>`).join('')}</div>`
