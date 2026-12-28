@@ -250,6 +250,7 @@ Les six lots sont en ligne sur [salle-d-arme-dn.pages.dev](https://salle-d-arme-
 
 | Commit | Évolution |
 | --- | --- |
+| e8506c5 | Modification appliquée aux autres séances à venir d’une série |
 | f06ab33 | Onglet Membres ouvert à tous (recherche, fiches), page Administration |
 | 6ae242b | Bouton « Ajouter à mon agenda » (Google, iCal) sur les entraînements et les GN |
 | 292c24b | Invitation à rejoindre le Discord pour les non-membres |
