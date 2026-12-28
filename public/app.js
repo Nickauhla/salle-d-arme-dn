@@ -271,7 +271,7 @@ function pickPlace(box, i) {
   drawPlacePreview(box);
 }
 function closeSugg(box) {
-  const list = box.querySelector('.sugg'), f = box.querySelector('[name=place]');
+  const list = box.querySelector('.sugg'), f = box.querySelector('[role=combobox]');
   list.hidden = true; f.setAttribute('aria-expanded', 'false'); f.removeAttribute('aria-activedescendant');
 }
 
@@ -778,8 +778,9 @@ function groupsHtml(l) {
       ${g.members.length ? `<div class="gpeople">${g.members.map(m => chip(m, g)).join('')}</div>` : leader(g) ? '' : '<p class="muted">Personne pour l’instant.</p>'}
       ${confirmed && (l.join || l.manage) ? (mine?.id === g.id ? '<button class="btn alt small" data-gjoin="">Quitter ce groupe</button>'
         : `<button class="btn ${mine ? 'alt ' : ''}small" data-gjoin="${g.id}">${mine ? 'Changer pour ce groupe' : 'Rejoindre'}</button>`) : ''}
-      ${l.manage ? `<form class="gadd" data-gadd="${g.id}"><input name="name" maxlength="80" required placeholder="Nom du membre" aria-label="Ajouter un membre au groupe ${esc(g.name)}">
-        <button class="btn alt small">Ajouter</button></form>` : ''}
+      ${l.manage ? `<form class="gadd" data-gadd="${g.id}"><input name="name" maxlength="80" required placeholder="Nom du membre" aria-label="Ajouter un membre au groupe ${esc(g.name)}"
+          role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="gs-${g.id}" autocomplete="off">
+        <button class="btn alt small">Ajouter</button><ul class="sugg" id="gs-${g.id}" role="listbox" aria-label="Membres du site" hidden></ul></form>` : ''}
     </section>`;
   const hint = !l.groups.length ? (l.manage ? 'Aucun groupe pour l’instant : crée le premier ci-dessous.' : 'Aucun groupe pour l’instant.')
     : confirmed && !l.join && !l.manage ? 'Les groupes de ce GN sont attribués par les référents.' : '';
@@ -816,8 +817,53 @@ function bindGroupForms(l) {
     toast(f.gid.value ? 'Groupe enregistré' : 'Groupe créé'); await renderLarp(l.id);
   });
   $('#grpx').onclick = () => { f.reset(); f.gid.value = ''; $('#grpt').textContent = 'Nouveau groupe'; f.querySelector('.btn').textContent = 'Créer le groupe'; $('#grpx').hidden = true; };
-  for (const a of document.querySelectorAll('.gadd')) addForm(a, `/larps/${l.id}/groups/${a.dataset.gadd}/people`);
+  for (const a of document.querySelectorAll('.gadd')) onSubmit(a, () => {
+    // Nom d'un membre tapé en entier : c'est lui, pas une personne hors site.
+    const q = fold(a.name.value.trim()), same = l.users.filter(u => fold(u.name) === q);
+    if (same.length > 1) throw new Error('Plusieurs membres portent ce nom : choisis dans la liste.');
+    return same.length ? addMember(a, same[0]) : addOutsider(a);
+  });
 }
+
+// ---------- ajout à un groupe : membres du site proposés pendant la saisie, sinon nom libre ----------
+const groupOfUser = id => curLarp.groups.find(g => g.members.some(m => m.id === id));
+const isGoing = id => curLarp.participants.some(p => p.id === id && p.status === 'confirmed');
+
+async function addMember(form, u) {
+  const gid = Number(form.dataset.gadd);
+  if (!isGoing(u.id)) throw new Error(`${u.name} est membre du site mais n’a pas confirmé sa présence à ce GN.`);
+  if (groupOfUser(u.id)?.id === gid) throw new Error(`${u.name} est déjà dans ce groupe.`);
+  await placeInGroup({ user_id: u.id }, gid);
+  toast(`${u.name} ajouté au groupe`);
+}
+async function addOutsider(form) {
+  await api(`/larps/${curLarp.id}/groups/${form.dataset.gadd}/people`, 'POST', { name: form.name.value });
+  toast('Personne hors site ajoutée'); await renderLarp(curLarp.id);
+}
+
+function suggestMembers(form) {
+  const input = form.elements.name, list = form.querySelector('.sugg'), gid = Number(form.dataset.gadd), name = input.value.trim(), q = fold(name);
+  const state = u => { const g = groupOfUser(u.id); return !isGoing(u.id) ? 'N’a pas confirmé sa présence' : !g ? 'Sans groupe' : g.id === gid ? 'Déjà dans ce groupe' : `Dans le groupe ${g.name} : sera déplacé`; };
+  const can = u => isGoing(u.id) && groupOfUser(u.id)?.id !== gid;
+  const rank = u => can(u) ? (groupOfUser(u.id) ? 1 : 2) : 0;   // sans groupe d'abord
+  const found = q ? curLarp.users.filter(u => fold(u.name).includes(q)).sort((a, b) => rank(b) - rank(a)).slice(0, 8) : [];
+  const exact = found.some(u => fold(u.name) === q);
+  list._items = exact ? found : [...found, null];   // null : personne hors site
+  list.innerHTML = list._items.map((u, i) => `<li role="option" id="gs-${gid}-${i}" data-i="${i}" aria-selected="${i === 0 && !!u && can(u)}"${u && !can(u) ? ' aria-disabled="true"' : ''}>${u
+    ? `${avatar(u)}<span>${esc(u.name)}${lvl(u.level)}<small>${esc(state(u))}</small></span>`
+    : `<span class="av hand" aria-hidden="true">✎</span><span>${esc(name)}<small>Ajouter comme personne hors site</small></span>`}</li>`).join('');
+  list.hidden = !found.length;
+  input.setAttribute('aria-expanded', String(!list.hidden));
+  if (!list.hidden && can(found[0])) input.setAttribute('aria-activedescendant', `gs-${gid}-0`); else input.removeAttribute('aria-activedescendant');
+}
+
+async function pickMember(form, i) {
+  const u = form.querySelector('.sugg')._items[i];
+  if (!u || (isGoing(u.id) && groupOfUser(u.id)?.id !== Number(form.dataset.gadd))) closeSugg(form);
+  await attempt(u ? addMember(form, u) : addOutsider(form));
+}
+const suggBox = el => el.closest('.placepick, .gadd');
+const pickSugg = (box, i) => box.matches('.gadd') ? pickMember(box, i) : pickPlace(box, i);
 
 function editGroup(gid) {
   const g = curLarp.groups.find(x => x.id === gid), f = $('#grpf');
@@ -1252,6 +1298,7 @@ document.addEventListener('input', e => {
     drawPlacePreview(pick);
     clearTimeout(suggTimer); suggTimer = setTimeout(() => suggestPlaces(pick), 250);
   }
+  if (e.target.closest('.gadd')) suggestMembers(e.target.form);
   const k = e.target.dataset.k, item = e.target.closest('.pitem');
   if (k && item) {
     const p = prog[Number(item.dataset.i)];
@@ -1293,7 +1340,7 @@ document.addEventListener('change', async e => {
 });
 
 document.addEventListener('keydown', e => {
-  const pick = e.target.name === 'place' ? e.target.closest('.placepick') : null, list = pick?.querySelector('.sugg');
+  const pick = e.target.role === 'combobox' ? suggBox(e.target) : null, list = pick?.querySelector('.sugg');
   if (list && !list.hidden) {
     const opts = [...list.children], cur = opts.findIndex(o => o.getAttribute('aria-selected') === 'true');
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1303,7 +1350,7 @@ document.addEventListener('keydown', e => {
       e.target.setAttribute('aria-activedescendant', opts[n].id); opts[n].scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (e.key === 'Enter' && cur >= 0) { e.preventDefault(); return pickPlace(pick, cur); }
+    if (e.key === 'Enter' && cur >= 0) { e.preventDefault(); return pickSugg(pick, cur); }
     if (e.key === 'Escape') { e.stopPropagation(); return closeSugg(pick); }
   }
   // Échap sur la boîte de confirmation ne ferme qu'elle, pas le panneau dessous.
@@ -1312,9 +1359,9 @@ document.addEventListener('keydown', e => {
 // mousedown plutôt que click : choisir avant que le champ perde le focus.
 document.addEventListener('mousedown', e => {
   const li = e.target.closest('.sugg li');
-  if (li) { e.preventDefault(); pickPlace(li.closest('.placepick'), Number(li.dataset.i)); }
+  if (li) { e.preventDefault(); pickSugg(suggBox(li), Number(li.dataset.i)); }
 });
-document.addEventListener('focusout', e => { if (e.target.name === 'place' && e.target.closest('.placepick')) closeSugg(e.target.closest('.placepick')); });
+document.addEventListener('focusout', e => { if (e.target.role === 'combobox' && suggBox(e.target)) closeSugg(suggBox(e.target)); });
 addEventListener('hashchange', route);
 
 (async () => {

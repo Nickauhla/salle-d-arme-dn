@@ -100,7 +100,7 @@ Seuls les référents attribuent niveaux et maîtrises. Chaque changement est hi
 Une fiche GN contient : nom, dates, lieu, lien vers l’organisation, description, mots-clés (suggestions communes avec la bibliothèque).
 
 - Participants : chaque membre indique son statut (intéressé, inscrit auprès de l’orga, confirmé). Un encart « Confirmer ma présence » invite à passer au statut confirmé.
-- Groupes : nom, description, chef facultatif (membre du site ou nom libre). Une personne est dans un seul groupe par GN, et seuls les participants confirmés y entrent. Placement par glisser-déposer ou par menu ; on peut ajouter à la main une personne absente du site. Trois modes choisis par les référents : référents seulement, chacun choisit son groupe (par défaut), tout le monde.
+- Groupes : nom, description, chef facultatif (membre du site ou nom libre). Une personne est dans un seul groupe par GN, et seuls les participants confirmés y entrent. Placement par glisser-déposer ou par menu ; le champ d’ajout propose les membres du site pendant la saisie (avatar, niveau, groupe actuel ou présence non confirmée), et on peut ajouter à la main une personne absente du site. Trois modes choisis par les référents : référents seulement, chacun choisit son groupe (par défaut), tout le monde.
 - Entraînements de préparation : un entraînement peut être lié à un GN ; la fiche GN liste ces entraînements, et la fiche entraînement affiche le GN.
 - Logistique : covoiturage (je propose N places depuis telle ville / je cherche une place) et matériel à prêter ou à emprunter.
 

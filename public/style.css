@@ -305,7 +305,11 @@ li.cancelled a{text-decoration:line-through}
 .chief{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--gold);margin-left:4px}
 .gmove{width:auto;max-width:42%;height:32px;padding:0 6px;font-size:13px;border-radius:8px;color:var(--mute)}
 [data-drop].over{background:#fff4ea;box-shadow:0 0 0 2px var(--orange)}
-.gadd{display:flex;gap:6px}
+.gadd{display:flex;gap:6px;position:relative}
+.gadd .sugg{top:100%;margin:4px 0 0}
+.gadd .sugg li{display:flex;align-items:center;gap:8px}
+.gadd .sugg li>span:last-child{flex:1;min-width:0}
+.gadd .sugg li[aria-disabled=true]{opacity:.6;cursor:not-allowed}
 .gadd input{height:36px;padding:0 10px;font-size:14px}
 .gadd .btn{flex:none}
 .gform{display:grid;gap:10px;margin-top:12px;background:var(--paper);border-radius:16px;box-shadow:0 0 0 1px var(--line);padding:12px}

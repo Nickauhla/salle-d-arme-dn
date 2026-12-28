@@ -1079,8 +1079,8 @@ async function getLarp({ env, me, url, params: [id] }) {
   l.my_status = l.participants.find(p => p.id === me.id)?.status || null;
   l.google_url = googleLink(larpAgenda(l, url.origin, await placeAddress(env, l.place)));
   Object.assign(l, await groupRights(env, me, id));
-  // Choix du chef de groupe parmi les membres du site.
-  if (l.manage) l.users = await all(env, 'SELECT id, name FROM users ORDER BY name COLLATE NOCASE');
+  // Choix du chef et des personnes d'un groupe parmi les membres du site.
+  if (l.manage) l.users = await all(env, 'SELECT id, name, avatar, level FROM users ORDER BY name COLLATE NOCASE');
   if (canEdit(me)) l.history = await historyOf(env, 'gn', id);
   return json(l);
 }
