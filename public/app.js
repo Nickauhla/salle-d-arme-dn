@@ -198,6 +198,8 @@ const colorMap = list => new Map(leadKeys(list).map((k, i) => [k, PAL[i % PAL.le
 const isOpen = t => !t.cancelled && t.date >= iso(new Date());
 const regButton = (t, registered, cls = 'btn small', offLabel = '✓ Inscrit') => isOpen(t)
   ? `<button class="${cls}${registered ? ' on' : ''}" data-reg="${t.id}" data-going="${registered ? '' : '1'}"${registered ? ' title="Clique pour te désinscrire"' : ''}>${registered ? offLabel : 'Je viens'}</button>` : '';
+// Agenda personnel : évènements à venir seulement. path : 'trainings/12' ou 'larps/3'.
+const calButton = (path, googleUrl) => `<button class="btn alt" data-cal="${path}" data-google="${esc(googleUrl)}">Ajouter à mon agenda</button>`;
 const regCount = t => `${t.reg_count || 'aucun'} inscrit${t.reg_count > 1 ? 's' : ''}${t.registered ? ' · dont toi' : ''}`;
 const placeShort = p => esc(String(p || '').split(',')[0]);
 // Lieu enregistré dont le nom correspond au texte saisi sur l'évènement.
@@ -366,9 +368,10 @@ async function showTraining(id) {
     <div class="facts"><span><b>${longDate(t.date)}</b>, ${esc(t.start_time)} – ${esc(t.end_time)}</span>
       ${t.place ? `<span>${placeShort(t.place)}</span>` : ''}${t.series_id ? '<span>Séance d’une série</span>' : ''}
       ${t.larp_id ? `<span>Préparation de <a href="#gn-${t.larp_id}">${esc(t.larp_name)}</a></span>` : ''}</div>
-    ${canEdit() ? `<div class="acts"><button class="btn" id="edit">Modifier</button>
+    <div class="acts">${t.open ? calButton('trainings/' + t.id, t.google_url) : ''}
+      ${canEdit() ? `<button class="btn" id="edit">Modifier</button>
       <button class="btn warn" id="toggle-cancel">${t.cancelled ? 'Rétablir la séance' : 'Annuler la séance'}</button>
-      ${t.cancelled ? '<button class="btn alt" id="del-t">Supprimer</button>' : ''}</div>` : ''}
+      ${t.cancelled ? '<button class="btn alt" id="del-t">Supprimer</button>' : ''}` : ''}</div>
     ${placeCard(t)}
     <h3>Référents</h3>
     <div class="people">${people(t.leads) || '<span class="muted">À définir</span>'}</div>
@@ -707,7 +710,8 @@ async function renderLarp(id) {
     <div class="facts">${l.place ? `<span>${placeShort(l.place)}</span>` : ''}
       ${l.url ? `<span><a href="${esc(l.url)}" target="_blank" rel="noopener">Site de l’organisation</a></span>` : ''}
       ${l.tags ? `<span>Mots-clés : ${esc(l.tags)}</span>` : ''}</div>
-    ${canEdit() ? '<div class="acts"><button class="btn" id="gn-edit">Modifier</button><button class="btn alt" id="gn-train">+ Entraînement de préparation</button></div>' : ''}
+    <div class="acts">${l.end_date >= iso(new Date()) ? calButton('larps/' + l.id, l.google_url) : ''}
+      ${canEdit() ? '<button class="btn" id="gn-edit">Modifier</button><button class="btn alt" id="gn-train">+ Entraînement de préparation</button>' : ''}</div>
     <h3>Ma participation</h3>
     <div class="seg" role="group" aria-label="Ma participation">${segment([['', 'Pas concerné'], ...Object.entries(PART)], l.my_status || '', 'data-part')}</div>
     ${l.description ? `<div class="md exbody">${md(l.description)}</div>` : ''}
@@ -1041,12 +1045,18 @@ async function renderProfile(id) {
 }
 
 // ---------- évènements ----------
+// Fenêtre « Ajouter à mon agenda » : se ferme au choix d'un agenda ou d'un clic à côté.
+$('#cal').addEventListener('click', e => { if (e.target.id === 'cal' || e.target.closest('a')) $('#cal').close(); });
 document.addEventListener('click', async e => {
   const el = e.target.closest('button, [data-open], #veil');
   if (!el) return;
   try {
     if (el.id === 'veil' || el.hasAttribute('data-close')) return closeSheet();
     if (el.dataset.open) return void (location.hash = 'entrainement-' + el.dataset.open);
+    if (el.dataset.cal) {
+      $('#cal-google').href = el.dataset.google; $('#cal-ics').href = `/api/${el.dataset.cal}/ics`;
+      return $('#cal').showModal();
+    }
     if (el.dataset.back) return await showTraining(el.dataset.back);
     if (el.dataset.hday) { histDay = el.dataset.hday; return await renderHistory(); }
     if (el.dataset.fbedit) {

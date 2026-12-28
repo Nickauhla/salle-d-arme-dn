@@ -10,6 +10,7 @@ import { Invalid, ROLES, SESSION_DAYS, canEdit, signSession, verifySession, clea
   cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, cleanPlace, LARP_STATUS, GROUP_MODES, cleanGroup,
   FEEDBACK_DAYS, cleanFeedback, feedbackOpen, feedbackTime, feedbackRequest, feedbackModal } from '../../src/lib.js';
 import { gcalReady, pushEvent, dropEvent } from '../../src/gcal.js';
+import { trainingAgenda, larpAgenda, googleLink, icsFile } from '../../src/agenda.js';
 import { discordApi, sendDM } from '../../src/discord.js';
 
 const json = (data, status = 200, headers = {}) =>
@@ -388,11 +389,12 @@ async function loadTraining(env, id) {
   return t;
 }
 
-async function getTraining({ env, me, params: [id] }) {
+async function getTraining({ env, me, url, params: [id] }) {
   const t = await loadTraining(env, id);
   if (!t) return fail(404, 'Entraînement introuvable.');
   t.registered = t.registrants.some(r => r.id === me.id);
   t.open = isOpen(t);
+  t.google_url = googleLink(trainingAgenda(t, url.origin, await placeAddress(env, t.place)));
   t.feedback = await trainingFeedback(env, me, id);
   t.feedback_open = t.registered && !t.cancelled && feedbackOpen(t.date);
   if (canEdit(me)) t.history = await historyOf(env, 'entraînement', id);
@@ -521,6 +523,17 @@ async function deleteTraining({ env, me, params: [id], bg }) {
     discordApi(env, `/channels/${t.discord_channel_id || c}/messages/${t.discord_message_id}`, 'DELETE')));
   if (gcalReady(env)) bg(dropEvent(env, id));
   return json({ ok: true });
+}
+
+// ---------- agenda personnel (« Ajouter à mon agenda ») ----------
+const placeAddress = async (env, name) => name ? (await one(env, 'SELECT address FROM places WHERE name = ?', name))?.address : '';
+
+async function getIcs({ env, url, params: [type, id] }) {
+  const [ev, build] = type === 'trainings' ? [await loadTraining(env, id), trainingAgenda] : [await one(env, 'SELECT * FROM larps WHERE id = ?', id), larpAgenda];
+  if (!ev) return fail(404, 'Évènement introuvable.');
+  const e = build(ev, url.origin, await placeAddress(env, ev.place));
+  return new Response(icsFile(e, url.host), { headers: {
+    'content-type': 'text/calendar; charset=utf-8', 'content-disposition': `attachment; filename="${e.uid}.ics"`, 'cache-control': 'no-store' } });
 }
 
 // ---------- Google Agenda ----------
@@ -1018,10 +1031,11 @@ async function loadLarp(env, id) {
   return l;
 }
 
-async function getLarp({ env, me, params: [id] }) {
+async function getLarp({ env, me, url, params: [id] }) {
   const l = await loadLarp(env, id);
   if (!l) return fail(404, 'GN introuvable.');
   l.my_status = l.participants.find(p => p.id === me.id)?.status || null;
+  l.google_url = googleLink(larpAgenda(l, url.origin, await placeAddress(env, l.place)));
   Object.assign(l, await groupRights(env, me, id));
   // Choix du chef de groupe parmi les membres du site.
   if (l.manage) l.users = await all(env, 'SELECT id, name FROM users ORDER BY name COLLATE NOCASE');
@@ -1397,6 +1411,7 @@ const ROUTES = [
   ['GET', /^\/weapons$/, listWeapons],
   ['POST', /^\/weapons$/, addWeapon],
   ['PUT', /^\/weapons\/(\d+)$/, renameWeapon],
+  ['GET', /^\/(trainings|larps)\/(\d+)\/ics$/, getIcs],
   ['GET', /^\/trainings$/, listTrainings],
   ['POST', /^\/trainings$/, createTraining],
   ['GET', /^\/trainings\/(\d+)$/, getTraining],

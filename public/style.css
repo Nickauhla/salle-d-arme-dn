@@ -259,6 +259,14 @@ li.cancelled a{text-decoration:line-through}
 .ask .row{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}
 .ask::backdrop{background:#14224a73}
 .ask[open]{animation:ask-in .18s var(--ease)}
+#cal .x{position:absolute;top:14px;right:14px}
+#cal h3{padding-right:48px}
+#cal>p{margin-bottom:10px}
+#cal>a{display:flex;align-items:center;gap:14px;min-height:60px;padding:6px 8px;border-top:1px solid var(--line);color:var(--ink);font-size:18px;font-weight:700;text-decoration:none}
+#cal>a:hover{background:var(--paper)}
+#cal svg{width:28px;height:28px;flex:none}
+#cal small{display:block;font-size:14px;font-weight:400;color:var(--mute)}
+.acts:not(:has(*)){display:none}
 @keyframes ask-in{from{opacity:0;transform:scale(.96)}}
 @media (prefers-reduced-motion:reduce){.ask[open]{animation:none}}
 .places{display:grid;gap:12px}

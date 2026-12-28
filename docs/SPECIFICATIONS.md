@@ -137,6 +137,8 @@ Discord sert à deux choses : l’identité des membres et l’inscription depui
 
 Le site copie chaque séance dans l’agenda Google de l’association, en sens unique : création, modification, annulation (titre préfixé « ANNULÉ — ») et suppression. Une modification faite dans Google est écrasée au prochain changement sur le site. L’accès passe par un compte de service Google ; les séances à pousser sont envoyées par lots par la tâche quotidienne, et un bouton « Synchroniser maintenant » sur la page Membres copie tout l’existant.
 
+Agenda personnel : la fiche d’un entraînement ou d’un GN à venir porte un bouton « Ajouter à mon agenda », qui propose Google Agenda (évènement prérempli) ou un fichier iCal (Apple, Outlook et autres). C’est une copie ponctuelle : une modification ou une annulation faite ensuite sur le site n’y est pas répercutée.
+
 ## Direction artistique
 
 Le style doit évoquer le GN sans nuire à la lisibilité : polices d’ambiance pour les titres seulement, texte courant dans une police lisible, contrastes francs, cibles tactiles de 44 px, utilisable sur téléphone. Trois directions ont été comparées dans la maquette ci-dessous (flèches en bas de page ou ← →).
