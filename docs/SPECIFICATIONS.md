@@ -250,6 +250,7 @@ Les six lots sont en ligne sur [salle-d-arme-dn.pages.dev](https://salle-d-arme-
 
 | Commit | Évolution |
 | --- | --- |
+| 9ef2584 | Description sur les entraînements, indépendante du programme |
 | 10efbe5 | Membres du site proposés à l’ajout dans un groupe de GN |
 | e8506c5 | Modification appliquée aux autres séances à venir d’une série |
 | f06ab33 | Onglet Membres ouvert à tous (recherche, fiches), page Administration |
