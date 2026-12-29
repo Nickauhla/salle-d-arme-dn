@@ -117,15 +117,16 @@ test('API modification appliquée à la série', async () => {
   assert.ok((await rows()).every(t => t.title === 'Groupe Pieter'));
   await api.call('ref2', 'DELETE', `/locks/training/${c.id}`, { token });
 
-  const r = await put(a.id, { title: 'Les Fondamentaux', leads: ['ref2'], program: [{ minutes: 10, label: 'Jeu' }], apply_series: 'on' });
+  const r = await put(a.id, { title: 'Les Fondamentaux', description: 'Bases **du duel**', leads: ['ref2'], program: [{ minutes: 10, label: 'Jeu' }], apply_series: 'on' });
   assert.equal(r.data.series_updated, 2);
   let now = await rows();
   assert.deepEqual(now.map(t => t.title), ['Groupe Pieter', ...Array(3).fill('Les Fondamentaux')]);
+  assert.deepEqual(now.map(t => t.description), ['', ...Array(3).fill('Bases **du duel**')]);
   assert.deepEqual(now.map(t => t.date), [past, a, b, c].map(t => t.date));
   assert.deepEqual([now[2].gear, now[2].start_time], ['Lances', '14:00']);   // champ non modifié : conservé
   const other = (await api.call('ref', 'GET', `/trainings/${c.id}`)).data;
   assert.deepEqual([other.leads.map(l => l.id), other.program], [['ref2'], []]);
-  assert.deepEqual((await audit('entraînement', c.id)).slice(-2).map(x => x.field), ['titre', 'référents']);
+  assert.deepEqual((await audit('entraînement', c.id)).slice(-3).map(x => x.field), ['titre', 'description', 'référents']);
 
   // Le début seul change après la fin de b : les deux heures sont reprises ensemble.
   await put(a.id, { start_time: '18:00', apply_series: 'on' });

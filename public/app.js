@@ -373,6 +373,7 @@ async function showTraining(id) {
       ${canEdit() ? `<button class="btn" id="edit">Modifier</button>
       <button class="btn warn" id="toggle-cancel">${t.cancelled ? 'Rétablir la séance' : 'Annuler la séance'}</button>
       ${t.cancelled ? '<button class="btn alt" id="del-t">Supprimer</button>' : ''}` : ''}</div>
+    ${t.description ? `<div class="md exbody">${md(t.description)}</div>` : ''}
     ${placeCard(t)}
     <h3>Référents</h3>
     <div class="people">${people(t.leads) || '<span class="muted">À définir</span>'}</div>
@@ -424,6 +425,7 @@ async function editForm(t, series = false) {
     <form id="tf" novalidate>
       <label>Titre<input name="title" required maxlength="120" value="${esc(t?.title)}"></label>
       <label>Thématique<input name="theme" maxlength="80" value="${esc(t?.theme)}" placeholder="Épée et bouclier, préparation GN…"></label>
+      <label>Description (titres #, listes -, **gras**)<textarea name="description" rows="5" maxlength="5000">${esc(t?.description)}</textarea></label>
       ${series
         ? `<div class="grid2"><label>Jour<select name="weekday">${options(DAY.map((d, i) => [i, d]))}</select></label>
            <label>Du<input type="date" name="from" required value="${defDate}"></label><label>Au<input type="date" name="to" required></label></div>`

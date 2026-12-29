@@ -38,7 +38,7 @@ Plusieurs entraînements peuvent avoir lieu en parallèle (même créneau, lieux
 
 Vue mois : un calendrier où le dimanche a une case large, une ligne par séance avec son niveau conseillé. Une couleur par référent (ou par thématique sans référent), légendée sous le calendrier. En tête, l’affiche du prochain entraînement et de ses séances parallèles. Sur téléphone, la liste des jours qui ont des séances remplace le calendrier.
 
-- Champs : date, heure de début et de fin (14 h 30 – 18 h par défaut), lieu, thématique, référent(s), niveau visé (indicatif), GN lié (facultatif).
+- Champs : date, heure de début et de fin (14 h 30 – 18 h par défaut), lieu, thématique, référent(s), niveau visé (indicatif), GN lié (facultatif), description (facultative, texte mis en forme, indépendante du programme).
 - Filtres : thématique, référent, niveau, GN.
 - Séances récurrentes : un référent crée une série (jour de la semaine, horaires, lieu, période) ; le site génère les séances, chacune modifiable ou annulable seule. En modifiant une séance, on peut appliquer les changements aux autres séances à venir de la série : seuls les champs modifiés sont repris, jamais la date, le programme ni l’annulation. Un entraînement peut être annulé : il reste visible, barré, et les inscrits sont prévenus sur Discord. Une séance annulée peut ensuite être supprimée définitivement : inscriptions, programme et annonce Discord partent avec elle, le journal en garde la trace.
 
@@ -46,7 +46,7 @@ Vue mois : un calendrier où le dimanche a une case large, une ligne par séance
 
 Un clic sur un entraînement ouvre sa fiche :
 
-1. En-tête : thématique, date, lieu, référents, niveau visé, GN lié.
+1. En-tête : thématique, date, lieu, référents, niveau visé, GN lié, puis la description.
 2. Programme : liste ordonnée de blocs (échauffement, exercice, combat libre, débrief), chacun avec une durée et une note du référent. Un bloc peut pointer vers un exercice de la base.
 3. Inscrits : liste avec avatar Discord et niveau, bouton « Je viens » / « Je ne viens plus ».
 4. Matériel à prévoir (texte libre).
@@ -184,7 +184,7 @@ Tout est hébergé chez Cloudflare, dans l’offre gratuite à l’échelle d’
 | users | id Discord, pseudo, avatar, rôle (membre, référent, admin), niveau global (1 à 5), demandes d’avis acceptées, date de création |
 | weapons | id, nom, ordre d’affichage |
 | user\_masteries | user, weapon, palier (initié, confirmé, maître) |
-| trainings | id (jamais réutilisé), titre, thématique, début, fin, lieu et coordonnées, niveau visé, série, GN lié, matériel, annulé, salon et id du message Discord, rappel envoyé, demandes d’avis envoyées, à pousser vers Google Agenda |
+| trainings | id (jamais réutilisé), titre, thématique, description, début, fin, lieu et coordonnées, niveau visé, série, GN lié, matériel, annulé, salon et id du message Discord, rappel envoyé, demandes d’avis envoyées, à pousser vers Google Agenda |
 | training\_leads | training, user (référents de l’entraînement) |
 | program\_items | training, ordre, type de bloc, exercice (facultatif), durée, note |
 | registrations | training, user, date |

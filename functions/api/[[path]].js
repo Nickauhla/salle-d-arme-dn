@@ -26,8 +26,10 @@ const getCookie = (req, name) =>
   (req.headers.get('cookie') || '').split(/;\s*/).find(c => c.startsWith(name + '='))?.slice(name.length + 1);
 const cookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 
-const FIELDS = ['title', 'theme', 'date', 'start_time', 'end_time', 'place', 'level', 'gear', 'cancelled', 'larp_id'];
-const LABEL = { title: 'titre', theme: 'thématique', date: 'date', start_time: 'début', end_time: 'fin', place: 'lieu', level: 'niveau visé', gear: 'matériel', cancelled: 'annulé', larp_id: 'GN lié' };
+const FIELDS = ['title', 'theme', 'description', 'date', 'start_time', 'end_time', 'place', 'level', 'gear', 'cancelled', 'larp_id'];
+const LABEL = { title: 'titre', theme: 'thématique', description: 'description', date: 'date', start_time: 'début', end_time: 'fin', place: 'lieu', level: 'niveau visé', gear: 'matériel', cancelled: 'annulé', larp_id: 'GN lié' };
+// Descriptions : le journal ne garde que leur longueur.
+const logged = (field, v) => field === 'description' ? `${v.length} caractères` : v;
 
 export async function onRequest({ request, env, waitUntil }) {
   const url = new URL(request.url);
@@ -436,9 +438,9 @@ async function readTraining(env, body, previous) {
 }
 
 const insertTrainingStmts = (env, me, t, program, leads, seriesSql = null) => [
-  env.DB.prepare(`INSERT INTO trainings (title, theme, date, start_time, end_time, place, level, gear, larp_id, lat, lon, series_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${seriesSql || 'NULL'}) RETURNING id`)
-    .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.larp_id, t.lat, t.lon),
+  env.DB.prepare(`INSERT INTO trainings (title, theme, description, date, start_time, end_time, place, level, gear, larp_id, lat, lon, series_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${seriesSql || 'NULL'}) RETURNING id`)
+    .bind(t.title, t.theme, t.description, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.larp_id, t.lat, t.lon),
   ...leadStmts(env, leads),
   ...programStmts(env, program),
   auditNew(env, me.id, 'entraînement', 'trainings', `${t.title} · ${t.date} ${t.start_time}–${t.end_time}${seriesSql ? ' (série)' : ''}`),
@@ -470,7 +472,7 @@ async function createSeries({ env, me, body, url, bg }) {
 
 // « Appliquer à la série » : reporte les champs communs modifiés sur les autres séances à venir.
 // La date, le programme et l'annulation restent propres à chaque séance.
-const SERIES_FIELDS = ['title', 'theme', 'start_time', 'end_time', 'place', 'level', 'gear', 'larp_id'];
+const SERIES_FIELDS = ['title', 'theme', 'description', 'start_time', 'end_time', 'place', 'level', 'gear', 'larp_id'];
 async function seriesStmts(env, me, old, t, leads) {
   const changed = new Set(diff(old, t, SERIES_FIELDS).map(([f]) => f));
   // Début et fin vont ensemble : sinon une séance aux horaires différents pourrait finir avant de commencer.
@@ -490,7 +492,7 @@ async function seriesStmts(env, me, old, t, leads) {
     const log = (field, before, after) => st.push(auditStmt(env, me.id, 'entraînement', s.id, field, before, after));
     const fields = diff(s, t, [...changed]), oldLeads = names(s.leads), swapLeads = leadsChanged && oldLeads !== newLeads;
     if (!fields.length && !swapLeads) continue;
-    for (const [f, b, a] of fields) f === 'larp_id' ? log(LABEL[f], s.larp_name, newLarp) : log(LABEL[f], b, a);
+    for (const [f, b, a] of fields) f === 'larp_id' ? log(LABEL[f], s.larp_name, newLarp) : log(LABEL[f], logged(f, b), logged(f, a));
     if (swapLeads) {
       log('référents', oldLeads, newLeads);
       st.push(env.DB.prepare('DELETE FROM training_leads WHERE training_id = ?').bind(s.id), ...leadStmts(env, leads, s.id));
@@ -517,7 +519,7 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
 
   const st = [], log = (field, before, after) => st.push(auditStmt(env, me.id, 'entraînement', id, field, before, after));
   const shown = async (f, v) => f === 'cancelled' ? (v ? 'oui' : 'non')
-    : f === 'larp_id' ? (v ? await larpName(env, v) : null) : v;
+    : f === 'larp_id' ? (v ? await larpName(env, v) : null) : logged(f, v);
   for (const [f, b, a] of diff(old, t, FIELDS)) log(LABEL[f], await shown(f, b), await shown(f, a));
   const oldLeads = names(old.leads), newLeads = names(leads);
   if (oldLeads !== newLeads) {
@@ -533,9 +535,9 @@ async function updateTraining({ env, me, body, params: [id], url, bg }) {
   }
   // Les coordonnées suivent le lieu : pas d'entrée de journal à part.
   if (st.length || old.lat !== t.lat || old.lon !== t.lon) {
-    st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ?, larp_id = ?, lat = ?, lon = ?,
+    st.unshift(env.DB.prepare(`UPDATE trainings SET title = ?, theme = ?, description = ?, date = ?, start_time = ?, end_time = ?, place = ?, level = ?, gear = ?, cancelled = ?, larp_id = ?, lat = ?, lon = ?,
         gcal_dirty = gcal_dirty + 1 WHERE id = ?`)
-      .bind(t.title, t.theme, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.cancelled, t.larp_id, t.lat, t.lon, id));
+      .bind(t.title, t.theme, t.description, t.date, t.start_time, t.end_time, t.place, t.level, t.gear, t.cancelled, t.larp_id, t.lat, t.lon, id));
     await env.DB.batch([...st, ...series.st, unlock]);
     bg((async () => {
       for (const i of [id, ...series.updated.filter(s => s.discord_message_id).map(s => s.id)]) await syncTraining(env, url.origin, i);
@@ -1104,8 +1106,7 @@ async function updateLarp({ env, me, body, params: [id], url, bg }) {
   if (!old) return fail(404, 'GN introuvable.');
   const unlock = await checkLock(env, 'larp', id, body.lock_token);
   const l = cleanLarp(body);
-  const st = diff(old, l, LARP_FIELDS).map(([f, b, a]) => auditStmt(env, me.id, 'gn', id, LARP_LABEL[f],
-    f === 'description' ? `${String(b).length} caractères` : b, f === 'description' ? `${a.length} caractères` : a));
+  const st = diff(old, l, LARP_FIELDS).map(([f, b, a]) => auditStmt(env, me.id, 'gn', id, LARP_LABEL[f], logged(f, b), logged(f, a)));
   if (st.length || old.lat !== l.lat || old.lon !== l.lon) await env.DB.batch([
     env.DB.prepare('UPDATE larps SET name = ?, start_date = ?, end_date = ?, place = ?, url = ?, description = ?, tags = ?, lat = ?, lon = ? WHERE id = ?')
       .bind(l.name, l.start_date, l.end_date, l.place, l.url, l.description, l.tags, l.lat, l.lon, id), ...st, unlock,

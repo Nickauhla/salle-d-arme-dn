@@ -49,6 +49,7 @@ export function cleanTraining(b = {}) {
   const t = {
     title: str(b.title, 120),
     theme: str(b.theme, 80),
+    description: str(b.description, 5000),
     date: str(b.date, 10),
     start_time: str(b.start_time, 5),
     end_time: str(b.end_time, 5),

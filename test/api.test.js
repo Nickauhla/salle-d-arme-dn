@@ -17,7 +17,7 @@ before(async () => {
 });
 after(() => api?.stop());
 
-const training = { title: 'Épée', date: '2099-01-10', start_time: '14:00', end_time: '16:00', place: 'Gymnase' };
+const training = { title: 'Épée', date: '2099-01-10', start_time: '14:00', end_time: '16:00', place: 'Gymnase', description: 'Séance **libre**' };
 const audit = (type, id) => api.all('SELECT actor_id, field, before, after, comment FROM audit_log WHERE object_type = ? AND object_id = ? ORDER BY id', type, String(id));
 const notes = uid => api.all('SELECT text, link FROM notifications WHERE user_id = ? ORDER BY id', uid);
 
@@ -79,6 +79,7 @@ test('API : entraînement modifié sous verrou, avec journal', async () => {
   assert.deepEqual((await audit('entraînement', t.id)).map(a => [a.actor_id, a.field]), [['ref1', 'création']]);
 
   const edit = { ...training, title: 'Épée longue' };
+  assert.equal(t.description, training.description);
   assert.equal((await api.call('ref1', 'PUT', `/trainings/${t.id}`, edit)).status, 409);   // sans verrou
   assert.equal((await api.call('alice', 'POST', `/locks/training/${t.id}`)).status, 403);
 
