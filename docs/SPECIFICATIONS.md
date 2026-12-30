@@ -71,9 +71,11 @@ Un clic sur un entraînement ouvre sa fiche :
 
 Chaque fiche se compose de blocs dans l’ordre voulu :
 
-- texte mis en forme (titres, listes, gras) ;
+- texte mis en forme (titres, listes, tableaux, gras) ;
 - image (envoyée sur le site) ;
 - vidéo intégrée (YouTube, à partir d’un simple lien).
+
+Une fiche contient au plus 100 blocs.
 
 Une fiche est un exercice, un jeu ou une référence, rangés en onglets. Métadonnées : catégories (« Général » et les armes de la page Administration, en cases à cocher), niveau recommandé, durée indicative, nombre de participants, mots-clés. Recherche plein texte et filtres, dont la catégorie. Une fiche montre les entraînements où elle a été utilisée.
 

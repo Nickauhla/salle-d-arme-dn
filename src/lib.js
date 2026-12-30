@@ -127,7 +127,7 @@ export const IMAGE_ID = /^[0-9a-f-]{36}$/;
 
 export function cleanBlocks(blocks) {
   if (!Array.isArray(blocks)) return [];
-  return blocks.slice(0, 30).map(b => {
+  return blocks.slice(0, 100).map(b => {
     if (b?.type === 'text') {
       const content = String(b.content ?? '').trim().slice(0, 20000);
       return content ? { type: 'text', content } : null;

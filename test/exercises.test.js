@@ -50,6 +50,13 @@ test('markdown : mise en forme et HTML échappé', () => {
   assert.equal(md('[doc](https://a.fr/?q="x")'), '<p><a href="https://a.fr/?q=&quot;x&quot;" target="_blank" rel="noopener">doc</a></p>');
 });
 
+test('markdown : tableaux', () => {
+  assert.equal(md('Avant\n| Garde | Rôle |\n|---|---|\n| **Prime** | <b> |\n| Quinte | |\nAprès'),
+    '<p>Avant</p><div class="scroll"><table><thead><tr><th>Garde</th><th>Rôle</th></tr></thead><tbody>'
+    + '<tr><td><strong>Prime</strong></td><td>&lt;b&gt;</td></tr><tr><td>Quinte</td><td></td></tr></tbody></table></div><p>Après</p>');
+  assert.equal(md('| pas un tableau |'), '<p>| pas un tableau |</p>');
+});
+
 test('blocs : résumé pour le journal', () => {
   const long = 'a'.repeat(61);
   assert.equal(blocksText([{ type: 'text', content: 'Deux\n\n  lignes' }, { type: 'image', content: '0f8fad5b-d9cb' }, { type: 'video', content: 'dQw4w9WgXcQ' }]),
