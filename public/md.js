@@ -47,3 +47,21 @@ export function md(src) {
   flush(); close();
   return out.join('');
 }
+
+// Contenu d'une fiche. Dans un bloc de texte, une ligne « +++ Titre » ouvre une partie repliable et « +++ » la ferme ;
+// elle peut couvrir plusieurs blocs. Une partie se ferme aussi à l'ouverture de la suivante ou à la fin de la fiche.
+export function foldBlocks(blocks, blockHtml) {
+  let html = '', open = false;
+  const close = () => { if (open) html += '<button type="button" class="foldx" data-fold>Refermer</button></div></details>'; open = false; };
+  for (const b of blocks) {
+    if (b.type !== 'text') { html += blockHtml(b); continue; }
+    b.content.split(/^\+\+\+[ \t]*(.*)$/m).forEach((part, i) => {   // indices impairs : titres des marqueurs
+      const text = part.trim();
+      if (i % 2 === 0) { if (text) html += blockHtml({ ...b, content: part }); return; }
+      close();
+      if (text) { html += `<details class="fold"><summary>${esc(text)}</summary><div class="exbody">`; open = true; }
+    });
+  }
+  close();
+  return html;
+}

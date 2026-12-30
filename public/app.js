@@ -1,6 +1,6 @@
 // La Salle d'Armes — front sans framework.
 // Vues : #planning, #entrainement-<id>, #exercices (bibliothèque), #exercice-<id>, #gn, #gn-<id>, #niveaux, #profil, #membres, #membre-<id>, #administration, #historique.
-import { md, esc } from './md.js';
+import { md, foldBlocks, esc } from './md.js';
 const $ = s => document.querySelector(s);
 const main = $('#main'), sheet = $('#sheet');
 
@@ -571,7 +571,7 @@ async function renderExercise(id) {
     ${canEdit() && e.status === 'proposed' ? `<form id="rejf" class="gform" hidden><label>Motif du refus (obligatoire, visible par ${esc(e.author)})
         <textarea name="comment" rows="3" maxlength="500" required placeholder="Ce qu’il faut corriger pour que la fiche soit validée"></textarea></label>
       <div class="row"><button class="btn warn small">Confirmer le refus</button><button type="button" class="btn alt small" id="rejx">Annuler</button></div></form>` : ''}
-    <article class="exbody">${e.blocks.map(blockHtml).join('') || '<p class="muted">Pas encore de contenu.</p>'}</article>
+    <article class="exbody">${foldBlocks(e.blocks, blockHtml) || '<p class="muted">Pas encore de contenu.</p>'}</article>
     <h3>Utilisé dans</h3>
     ${e.used_in.length ? trainingList(e.used_in)
       : '<p class="muted">Aucun entraînement pour l’instant.</p>'}
@@ -626,7 +626,7 @@ function drawBlocks() {
         <span class="b"><button type="button" class="icon" data-bmv="-1" aria-label="Monter">↑</button>
         <button type="button" class="icon" data-bmv="1" aria-label="Descendre">↓</button>
         <button type="button" class="icon" data-brm aria-label="Supprimer">×</button></span></div>
-      ${b.type === 'text' ? `<textarea data-bk="1" rows="6" aria-label="Texte" placeholder="# Titre, - liste, **gras**, *italique*">${esc(b.content)}</textarea>`
+      ${b.type === 'text' ? `<textarea data-bk="1" rows="6" aria-label="Texte" placeholder="# Titre, - liste, **gras**, *italique*, +++ Partie repliable (fermée par +++)">${esc(b.content)}</textarea>`
         : b.type === 'image' ? `<img class="thumb" src="/api/images/${esc(b.content)}" alt="">`
         : `<input data-bk="1" aria-label="Lien YouTube" value="${esc(b.content)}" placeholder="https://www.youtube.com/watch?v=…">`}</div>`).join('')
     || '<p class="muted">Ajoute du texte, des images ou des vidéos.</p>';
@@ -1125,6 +1125,11 @@ document.addEventListener('click', async e => {
   if (!el) return;
   try {
     if (el.id === 'veil' || el.hasAttribute('data-close')) return closeSheet();
+    if (el.hasAttribute('data-fold')) {
+      const d = el.closest('details');
+      d.open = false; d.firstElementChild.focus({ preventScroll: true });
+      return d.scrollIntoView({ block: 'center' });
+    }
     if (el.dataset.open) return void (location.hash = 'entrainement-' + el.dataset.open);
     if (el.dataset.cal) {
       $('#cal-google').href = el.dataset.google; $('#cal-ics').href = `/api/${el.dataset.cal}/ics`;

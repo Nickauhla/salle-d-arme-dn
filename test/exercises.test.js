@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { youtubeId, cleanBlocks, cleanExercise, cleanProgram, programText, blocksText, Invalid } from '../src/lib.js';
-import { md } from '../public/md.js';
+import { md, foldBlocks } from '../public/md.js';
 
 test('YouTube : formats de lien reconnus, le reste refusé', () => {
   const id = 'dQw4w9WgXcQ';
@@ -55,6 +55,15 @@ test('markdown : tableaux', () => {
     '<p>Avant</p><div class="scroll"><table><thead><tr><th>Garde</th><th>Rôle</th></tr></thead><tbody>'
     + '<tr><td><strong>Prime</strong></td><td>&lt;b&gt;</td></tr><tr><td>Quinte</td><td></td></tr></tbody></table></div><p>Après</p>');
   assert.equal(md('| pas un tableau |'), '<p>| pas un tableau |</p>');
+});
+
+test('fiche : parties repliables sur plusieurs blocs, toujours refermées', () => {
+  const t = content => ({ type: 'text', content }), show = (...b) => foldBlocks(b, b => `[${b.content.trim()}]`);
+  const open = s => `<details class="fold"><summary>${s}</summary><div class="exbody">`, end = '<button type="button" class="foldx" data-fold>Refermer</button></div></details>';
+  assert.equal(show(t('A'), t('B\n')), '[A][B]');
+  assert.equal(show(t('A\n\n+++ La <suite>\r\nB'), { type: 'image', content: 'i' }, t('+++\nC')), `[A]${open('La &lt;suite&gt;')}[B][i]${end}[C]`);
+  assert.equal(show(t('+++ Un\nB\n+++ Deux\nC')), `${open('Un')}[B]${end}${open('Deux')}[C]${end}`);
+  assert.equal(show(t('+++\nA +++ B')), '[A +++ B]');
 });
 
 test('blocs : résumé pour le journal', () => {
