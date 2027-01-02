@@ -133,7 +133,7 @@ Discord sert à deux choses : l’identité des membres et l’inscription depui
 
 - Connexion : OAuth2 Discord. Seuls les membres du serveur de l’association peuvent se connecter (vérification de l’appartenance au serveur à la connexion). Les autres voient une page qui les invite à rejoindre le Discord des Derniers Nés, puis à se reconnecter.
 - Profil : pseudo et avatar repris de Discord à chaque connexion ; le site ne stocke rien d’autre que l’identifiant Discord, le pseudo, l’avatar et les données du site (rôle, niveaux).
-- Publication : à la création d’un entraînement ou d’un GN, le bot poste un message dans le salon des annonces, choisi par un admin sur la page Administration (titre, date, lieu, référents, lien vers la fiche) avec les boutons « Je viens » et « Je ne viens plus ».
+- Publication : le mercredi soir qui précède un entraînement (18 h en hiver, 19 h en été), ou dès sa création si ce mercredi est passé, le bot poste un message dans le salon des annonces, choisi par un admin sur la page Administration (titre, date, lieu, référents, lien vers la fiche) avec les boutons « Je viens » et « Je ne viens plus ».
 - Synchronisation : un clic sur un bouton inscrit le membre sur le site ; le message est mis à jour avec le nombre d’inscrits. Une inscription faite sur le site met aussi le message à jour.
 - Modification ou annulation : le message est édité ; une annulation envoie une mention aux inscrits dans le salon.
 - Rappel : la veille de chaque entraînement, le bot envoie un message privé à chaque inscrit (tâche planifiée Cloudflare). Récapitulatif : avec la même tâche, chaque membre reçoit en message privé ses notifications non lues du jour. Ces messages passent par une file d’attente : un envoi en échec est relancé jusqu’à trois fois. Suppression : supprimer une séance annulée supprime aussi son annonce. Le bot a un avatar et une bannière aux couleurs du site. Demande d’avis : le soir de chaque séance (voir Avis sur les entraînements). Le bot fonctionne sans serveur permanent : Discord appelle le site à chaque clic ou envoi de formulaire (« interactions » HTTP) ; il ne lit donc pas les messages tapés en privé, d’où le bouton et le formulaire pour les avis.
@@ -169,7 +169,7 @@ Tout est hébergé chez Cloudflare, dans l’offre gratuite à l’échelle d’
 | Base de données | D1 (SQLite) | Toutes les données du site, images comprises |
 | Authentification | OAuth2 Discord + cookie de session signé | Pas de mot de passe stocké |
 | Bot | Même Worker, endpoint d’interactions Discord | Boutons d’inscription, publication des messages |
-| Tâche quotidienne | Worker séparé (dossier cron/), 17 h UTC | Publication à 7 jours, rappels, récapitulatif, Google Agenda |
+| Tâche quotidienne | Worker séparé (dossier cron/), 17 h UTC | Publication le mercredi, rappels, récapitulatif, Google Agenda |
 | Messages privés de la tâche quotidienne | Cloudflare Queues, lue par le Worker de cron/ | Envoi par paquets de 10, relance des échecs |
 | Cartes | OpenStreetMap (Nominatim, Photon) | Géocodage, suggestions d’adresses, plans |
 | Agenda | Google Calendar API, compte de service | Copie des séances |
@@ -279,7 +279,7 @@ Les six lots sont en ligne sur [salle-d-arme-dn.pages.dev](https://salle-d-arme-
 Écarts assumés par rapport aux spécifications :
 
 - Images stockées dans D1 (découpées en morceaux) au lieu de R2, qui n’est pas activé sur le compte.
-- Le bot publie les entraînements 7 jours à l’avance, pour éviter qu’une série poste tous ses messages d’un coup.
+- Le bot publie les entraînements le mercredi soir qui précède, et non à leur création, pour éviter qu’une série poste tous ses messages d’un coup.
 - Les GN ne sont pas encore publiés sur Discord.
 
 Code source : [github.com/Nickauhla/salle-d-arme-dn](https://github.com/Nickauhla/salle-d-arme-dn).

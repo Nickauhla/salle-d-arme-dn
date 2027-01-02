@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { startApi } from './helpers/api.js';
 import { parisDate } from '../src/lib.js';
@@ -39,6 +39,7 @@ before(async () => {
   api = await startApi({ CRON_SECRET: 'cs', DISCORD_GUILD_ID: 'G', DISCORD_CLIENT_ID: 'cid', DISCORD_CLIENT_SECRET: 'cse', ADMIN_IDS: ` ${ANA} ,x`,
     DISCORD_PUBLIC_KEY: hex(await crypto.subtle.exportKey('raw', keys.publicKey)) });
   globalThis.fetch = fake;
+  mock.timers.enable({ apis: ['Date'], now: new Date('2027-01-08T12:00:00Z') });   // un vendredi : les annonces dépendent du jour de la semaine
   for (const [id, role] of [['admin', 'admin'], ['ref', 'referent']]) await api.user(id, role);
 });
 after(() => api?.stop());
@@ -100,12 +101,12 @@ test('bot : signature, inscription par bouton, serveur vérifié', async () => {
   assert.match((await click('join:99999')).data.data.content, /introuvable/);
 });
 
-test('bot : annonces à 7 jours, mise à jour, annulation, rappels', async () => {
+test('bot : annonces du mercredi, mise à jour, annulation, rappels', async () => {
   api.env.DISCORD_BOT_TOKEN = 'bot';
   api.env.DISCORD_CHANNEL_ID = 'c1';
   calls = [];
   const mk = date => api.call('ref', 'POST', '/trainings', { title: 'Hast ' + date, date, start_time: '19:00', end_time: '21:00' }).then(r => r.data);
-  const soon = await mk(parisDate(1)), later = await mk(parisDate(30));
+  const soon = await mk(parisDate(1)), later = await mk(parisDate(7));   // vendredi suivant : annoncé mercredi prochain seulement
   assert.deepEqual(sent('POST', '/channels/c1/messages').map(c => c.body.embeds[0].title), ['Hast ' + parisDate(1)]);   // publié à la création
   const [{ discord_message_id: mid }] = await api.all('SELECT discord_message_id FROM trainings WHERE id = ?', soon.id);
   assert.ok(mid);

@@ -236,6 +236,13 @@ export function parisDate(offset = 0, now = new Date()) {
   d.setUTCDate(d.getUTCDate() + offset);
   return d.toISOString().slice(0, 10);
 }
+// Dernière date à annoncer sur Discord : une séance est annoncée le mercredi soir qui la précède (toujours avant le jour même).
+// 17 h UTC = passage du cron (cron/wrangler.toml). Renvoie le mercredi qui suit le dernier mercredi soir passé.
+export function announceUntil(now = new Date()) {
+  const d = new Date(now.getTime() - 17 * 3600e3);
+  d.setUTCDate(d.getUTCDate() + 7 - (d.getUTCDay() + 4) % 7);
+  return d.toISOString().slice(0, 10);
+}
 export const frDate = date =>
   new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(date + 'T12:00:00Z'));
 

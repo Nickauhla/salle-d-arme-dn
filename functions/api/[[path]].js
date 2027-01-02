@@ -6,7 +6,7 @@
 // File des MP : DM_QUEUE (liaison de wrangler.toml), lue par le Worker de cron/.
 // Google Agenda (facultatif) : GOOGLE_SERVICE_ACCOUNT, GOOGLE_CALENDAR_ID (voir src/gcal.js).
 import { Invalid, ROLES, SESSION_DAYS, canEdit, signSession, verifySession, cleanTraining, cleanProgram, programText, diff, seriesDates,
-  cleanExercise, cleanBlocks, blocksText, isDate, parisDate, frDate, trainingUrl, verifyDiscord, discordMessage, sameString,
+  cleanExercise, cleanBlocks, blocksText, isDate, parisDate, announceUntil, frDate, trainingUrl, verifyDiscord, discordMessage, sameString,
   cleanLevel, cleanTier, cleanComment, cleanLarp, cleanCarpool, cleanGear, cleanPlace, LARP_STATUS, GROUP_MODES, cleanGroup,
   FEEDBACK_DAYS, cleanFeedback, feedbackOpen, feedbackTime, feedbackRequest, feedbackModal } from '../../src/lib.js';
 import { gcalReady, pushEvent, dropEvent } from '../../src/gcal.js';
@@ -644,7 +644,7 @@ async function announceChannel(env) {
   return s?.value || env.DISCORD_CHANNEL_ID || null;
 }
 
-// Met à jour le message Discord d'un entraînement, ou le publie s'il entre dans la fenêtre de 7 jours.
+// Met à jour le message Discord d'un entraînement, ou le publie si le mercredi soir qui le précède est passé.
 async function syncTraining(env, origin, id) {
   const channel = await announceChannel(env);
   if (!channel) return;
@@ -653,15 +653,15 @@ async function syncTraining(env, origin, id) {
   const msg = discordMessage(t, t.registrants, origin);
   // Une annonce déjà publiée est modifiée dans son salon d'origine (antérieure au choix du salon : salon actuel).
   if (t.discord_message_id) return discordApi(env, `/channels/${t.discord_channel_id || channel}/messages/${t.discord_message_id}`, 'PATCH', msg);
-  if (t.cancelled || t.date < parisDate() || t.date > parisDate(7)) return;
+  if (t.cancelled || t.date < parisDate() || t.date > announceUntil()) return;
   const sent = await discordApi(env, `/channels/${channel}/messages`, 'POST', msg);
   await env.DB.prepare('UPDATE trainings SET discord_message_id = ?, discord_channel_id = ? WHERE id = ?').bind(sent.id, channel, id).run();
 }
 
-// Publie les entraînements des 7 prochains jours pas encore annoncés (pas de rafale pour une série entière).
+// Publie les entraînements pas encore annoncés jusqu'au mercredi suivant (pas de rafale pour une série entière).
 async function publishPending(env, origin) {
   if (!await announceChannel(env)) return 0;
-  const results = await all(env, `SELECT id FROM trainings WHERE discord_message_id IS NULL AND cancelled = 0 AND date BETWEEN ? AND ? ORDER BY date, start_time`, parisDate(), parisDate(7));
+  const results = await all(env, `SELECT id FROM trainings WHERE discord_message_id IS NULL AND cancelled = 0 AND date BETWEEN ? AND ? ORDER BY date, start_time`, parisDate(), announceUntil());
   // Une annonce en échec (Discord en panne) ne bloque ni les suivantes ni le reste du cron : reprise au prochain passage.
   let published = 0;
   for (const { id } of results) {

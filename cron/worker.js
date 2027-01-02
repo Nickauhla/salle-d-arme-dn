@@ -1,5 +1,5 @@
 // Worker planifié : Cloudflare Pages ne gère ni les tâches planifiées ni la lecture d'une file, ce Worker s'en charge.
-// 17 h UTC : /api/cron (publication des entraînements à 7 jours, rappels de la veille, récapitulatif).
+// 17 h UTC : /api/cron (publication des entraînements le mercredi, rappels de la veille, récapitulatif).
 // 19 h et 20 h UTC : /api/cron/feedback (demandes d'avis, envoyées par le seul passage d'après 21 h à Paris).
 // Le site met les MP de ces tâches en file (DM_QUEUE) ; ils sont envoyés ici, par paquets : l'offre gratuite
 // limite chaque exécution à 50 appels externes, et un MP en coûte 2.

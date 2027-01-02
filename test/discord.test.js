@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { verifyDiscord, discordMessage, parisDate, frDate } from '../src/lib.js';
+import { verifyDiscord, discordMessage, parisDate, announceUntil, frDate } from '../src/lib.js';
 
 const hex = buf => Buffer.from(buf).toString('hex');
 
@@ -32,6 +32,14 @@ test('message du bot : boutons, inscrits, annulation', () => {
   assert.deepEqual(c.components, []);
   const many = discordMessage(t, Array.from({ length: 120 }, (_, i) => ({ name: 'Membre au nom assez long ' + i })), 'https://x');
   assert.ok(many.embeds[0].fields[0].value.length <= 1024);
+});
+
+test('annonce : le mercredi soir qui précède la séance', () => {
+  const at = s => announceUntil(new Date(s));
+  assert.equal(at('2027-01-06T16:59:00Z'), '2027-01-06');   // mercredi avant 17 h UTC : dimanche 10 attend
+  assert.equal(at('2027-01-06T17:00:00Z'), '2027-01-13');   // passage du cron : du jeudi 7 au mercredi 13
+  assert.equal(at('2027-01-10T12:00:00Z'), '2027-01-13');
+  assert.equal(at('2027-01-13T12:00:00Z'), '2027-01-13');
 });
 
 test('dates de Paris', () => {

@@ -1004,7 +1004,7 @@ async function renderAdmin(editPlace = null) {
         ${options(Object.entries(ROLE), u.role)}</select></td></tr>`).join('')}
     </tbody></table></div>
     <h3>Bot Discord</h3>
-    <p class="muted">Salon où le bot annonce les entraînements à 7 jours. Les annonces déjà publiées restent dans leur salon.</p>
+    <p class="muted">Salon où le bot annonce les entraînements, le mercredi soir qui précède la séance. Les annonces déjà publiées restent dans leur salon.</p>
     <div id="botchan" class="muted">Chargement des salons…</div>
     <h3>Google Agenda</h3>
     <p class="muted">Les séances sont copiées dans l’agenda Google de l’association à chaque création, modification ou suppression, et chaque jour par la tâche planifiée.</p>

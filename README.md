@@ -101,7 +101,7 @@ npx wrangler pages secret put GOOGLE_CALENDAR_ID --project-name salle-d-arme-dn
    Supprimer ensuite le fichier JSON téléchargé.
 5. Redéployer, puis page **Administration → Google Agenda → Synchroniser maintenant** pour copier les séances existantes.
 
-Tâche quotidienne (publication à 7 jours, rappels de la veille, reprise de l'agenda Google) : le Worker du dossier `cron/` appelle `/api/cron` chaque jour à 17 h UTC. Il partage les secrets `CRON_SECRET` et `DISCORD_BOT_TOKEN` avec le projet Pages.
+Tâche quotidienne (publication le mercredi soir avant la séance, rappels de la veille, reprise de l'agenda Google) : le Worker du dossier `cron/` appelle `/api/cron` chaque jour à 17 h UTC. Il partage les secrets `CRON_SECRET` et `DISCORD_BOT_TOKEN` avec le projet Pages.
 
 Les MP du cron (rappels, récapitulatif, demandes d'avis) passent par la file Cloudflare `salle-d-armes-mp` : le site les y dépose, le Worker les envoie par paquets de 10 et relance les échecs (3 fois). Un MP abandonné est noté dans les logs du Worker (tableau de bord Cloudflare → Worker **salle-d-armes-cron**). Créer la file et déployer le Worker **avant** de déployer le site :
 
