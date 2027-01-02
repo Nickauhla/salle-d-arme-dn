@@ -252,6 +252,7 @@ Les six lots sont en ligne sur [salle-d-arme-dn.pages.dev](https://salle-d-arme-
 
 | Commit | Évolution |
 | --- | --- |
+| 3eed521 | Annonce Discord le mercredi soir qui précède la séance, au lieu de 7 jours avant |
 | 9b7aa74 | Parties repliables dans les fiches de la bibliothèque |
 | c3e9b9a | Tableaux dans les fiches de la bibliothèque, 100 blocs par fiche |
 | 9ef2584 | Description sur les entraînements, indépendante du programme |
